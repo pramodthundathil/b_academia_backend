@@ -21,6 +21,9 @@ class StudentPlan(TenantOwnedModel):
     MONTHS = {"monthly": 1, "quarterly": 3, "yearly": 12}
 
     course = models.ForeignKey("courses.Course", on_delete=models.CASCADE, related_name="plans")
+    subject = models.ForeignKey(
+        "courses.Subject", null=True, blank=True, on_delete=models.CASCADE, related_name="plans"
+    )
     name = models.CharField(max_length=80)
     type = models.CharField(max_length=10, choices=Type.choices)
     price = models.DecimalField(
@@ -49,6 +52,17 @@ class Enrollment(TenantOwnedModel):
         REVOKED = "revoked", "Revoked"
         COMPLETED = "completed", "Completed"
 
+    class AccessScope(models.TextChoices):
+        COURSE = "course", "Course"
+        SUBJECTS = "subjects", "Subjects"
+
+    class PaymentStatus(models.TextChoices):
+        FREE = "free", "Free"
+        PENDING = "pending", "Pending payment"
+        PARTIAL = "partial", "Partially paid"
+        PAID = "paid", "Paid"
+        WAIVED = "waived", "Granted without payment"
+
     OPEN = [Status.ACTIVE, Status.FROZEN]
 
     student = models.ForeignKey(
@@ -59,10 +73,17 @@ class Enrollment(TenantOwnedModel):
     )
     plan = models.ForeignKey(StudentPlan, on_delete=models.PROTECT, related_name="enrollments")
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
+    access_scope = models.CharField(
+        max_length=10, choices=AccessScope.choices, default=AccessScope.COURSE
+    )
+    payment_status = models.CharField(
+        max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.FREE
+    )
     starts_at = models.DateTimeField()
     access_expires_at = models.DateTimeField()
     subscription_valid_until = models.DateTimeField(null=True, blank=True)
     frozen_at = models.DateTimeField(null=True, blank=True)
+    gateway_order_id = models.CharField(max_length=40, null=True, unique=True)  # noqa: DJ001
 
     class Meta:
         ordering = ["-created_at", "-id"]
@@ -87,6 +108,64 @@ class Enrollment(TenantOwnedModel):
         now = timezone.now()
         if self.status != self.Status.ACTIVE or now >= self.access_expires_at:
             return False
+        if self.access_scope == self.AccessScope.SUBJECTS:
+            return any(sa.has_access for sa in self.subject_accesses.all())
+        if self.payment_status == self.PaymentStatus.PENDING:
+            return False
+        if self.subscription_valid_until is None:
+            return True
+        return now <= self.subscription_valid_until + timedelta(days=self.plan.grace_days)
+
+
+class SubjectAccess(TenantOwnedModel):
+    """Access and payment status for one subject inside an enrolment."""
+
+    class PaymentStatus(models.TextChoices):
+        FREE = "free", "Free"
+        PENDING = "pending", "Pending payment"
+        PAID = "paid", "Paid"
+        WAIVED = "waived", "Granted without payment"
+
+    enrollment = models.ForeignKey(
+        Enrollment, on_delete=models.CASCADE, related_name="subject_accesses"
+    )
+    subject = models.ForeignKey(
+        "courses.Subject", on_delete=models.CASCADE, related_name="student_accesses"
+    )
+    plan = models.ForeignKey(StudentPlan, on_delete=models.PROTECT, related_name="subject_accesses")
+    amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0, validators=[MinValueValidator(0)]
+    )
+    payment_status = models.CharField(
+        max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.FREE
+    )
+    subscription_valid_until = models.DateTimeField(null=True, blank=True)
+    gateway_order_id = models.CharField(max_length=40, null=True, unique=True)  # noqa: DJ001
+    granted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    granted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["subject__order", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["enrollment", "subject"], name="one_access_per_enrollment_subject"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.enrollment_id} -> {self.subject.title}"
+
+    @property
+    def has_access(self) -> bool:
+        now = timezone.now()
+        if self.payment_status == self.PaymentStatus.PENDING:
+            return False
         if self.subscription_valid_until is None:
             return True
         return now <= self.subscription_valid_until + timedelta(days=self.plan.grace_days)
@@ -110,15 +189,21 @@ class EnrollmentLog(TenantOwnedModel):
 
 
 class Payment(TenantOwnedModel):
-    """Money a student paid the academy. Recorded by staff until a gateway is connected."""
+    """Money a student paid the academy (manual or via Razorpay)."""
 
     class Method(models.TextChoices):
         CASH = "cash", "Cash"
         UPI = "upi", "UPI"
         CARD = "card", "Card"
         BANK = "bank", "Bank transfer"
+        RAZORPAY = "razorpay", "Razorpay"
+
+    MANUAL_METHODS = [Method.CASH, Method.UPI, Method.CARD, Method.BANK]
 
     enrollment = models.ForeignKey(Enrollment, on_delete=models.PROTECT, related_name="payments")
+    subject_access = models.ForeignKey(
+        SubjectAccess, null=True, blank=True, on_delete=models.PROTECT, related_name="payments"
+    )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     currency = models.CharField(max_length=3)
     method = models.CharField(max_length=10, choices=Method.choices)

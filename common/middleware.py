@@ -7,7 +7,9 @@ from common.context import clean_tenant_context, request_meta_context
 
 CSP = (
     "default-src 'self'; img-src 'self' data:; object-src 'none'; "
-    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
+    f"script-src 'self' https://{settings.JITSI_DOMAIN}; "
+    f"frame-src 'self' https://{settings.JITSI_DOMAIN}"
 )
 
 

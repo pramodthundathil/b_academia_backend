@@ -5,6 +5,7 @@ from django.db.models import Count, F, Max, Prefetch, Q
 from assignments.models import Assignment, Submission
 from courses.models import Course, Lesson, Material, Subject, Topic
 from enrollments.models import Enrollment
+from enrollments.selectors import accessible_subject_ids, subject_access_map
 from exams.models import Attempt, Exam
 from progress.models import LessonUnlock, MaterialProgress
 
@@ -31,6 +32,29 @@ def required_counts(course_ids) -> dict[int, int]:
     """How many things each course asks a student to watch or read."""
     rows = Material.objects.filter(course__in=course_ids, **REQUIRED).values("course")
     return dict(rows.annotate(n=Count("id")).order_by().values_list("course", "n"))
+
+
+def required_counts_by_subject(course_ids) -> dict[tuple[int, int], int]:
+    rows = Material.objects.filter(course__in=course_ids, **REQUIRED).values(
+        "course", "topic__lesson__subject"
+    )
+    return {
+        (course_id, subject_id): n
+        for course_id, subject_id, n in rows.annotate(n=Count("id"))
+        .order_by()
+        .values_list("course", "topic__lesson__subject", "n")
+    }
+
+
+def required_total(
+    enrollment: Enrollment,
+    course_totals: dict[int, int],
+    subject_totals: dict[tuple[int, int], int],
+) -> int:
+    if enrollment.access_scope == Enrollment.AccessScope.COURSE:
+        return course_totals.get(enrollment.course_id, 0)
+    allowed = accessible_subject_ids(enrollment) or set()
+    return sum(subject_totals.get((enrollment.course_id, sid), 0) for sid in allowed)
 
 
 def with_progress(enrollments):
@@ -70,7 +94,12 @@ def course_tree(course: Course, enrollment: Enrollment) -> dict:
     """The whole course for one student: what is done, what is open and what is locked."""
     items = Material.objects.filter(ready=True).order_by("created_at", "id")
     items = items.only("id", "topic_id", "kind", "is_required", "title", "public_id", "ready")
-    subjects = Subject.objects.filter(course=course, is_published=True).prefetch_related(
+    subjects = Subject.objects.filter(course=course, is_published=True)
+    is_subject_scoped = enrollment.access_scope == Enrollment.AccessScope.SUBJECTS
+    sa_map = subject_access_map(enrollment) if is_subject_scoped else {}
+    if is_subject_scoped:
+        subjects = subjects.filter(pk__in=sa_map)
+    subjects = subjects.prefetch_related(
         Prefetch("lessons", queryset=Lesson.objects.filter(is_published=True)),
         Prefetch("lessons__topics", queryset=Topic.objects.filter(is_published=True)),
         Prefetch("lessons__topics__materials", queryset=items),
@@ -83,7 +112,47 @@ def course_tree(course: Course, enrollment: Enrollment) -> dict:
     unlocked = set(
         LessonUnlock.objects.filter(enrollment=enrollment).values_list("lesson_id", flat=True)
     )
-    tree = [_subject(s, seen, unlocked) for s in subjects]
+    tree = []
+    for s in subjects:
+        if is_subject_scoped:
+            sa = sa_map[s.pk]
+            if not sa.has_access or enrollment.status != Enrollment.Status.ACTIVE:
+                tree.append(
+                    {
+                        "id": s.public_id,
+                        "title": s.title,
+                        "description": s.description,
+                        "is_sequential": s.is_sequential,
+                        "has_access": False,
+                        "payment_status": sa.payment_status,
+                        "subject_access_id": str(sa.public_id),
+                        "amount": str(sa.amount),
+                        "done": 0,
+                        "total": 0,
+                        "percent": 0,
+                        "lessons_done": 0,
+                        "lessons": [],
+                    }
+                )
+                continue
+            node = _subject(s, seen, unlocked)
+            node.update(
+                {
+                    "has_access": True,
+                    "payment_status": sa.payment_status,
+                    "subject_access_id": str(sa.public_id),
+                }
+            )
+            tree.append(node)
+        else:
+            node = _subject(s, seen, unlocked)
+            node.update(
+                {
+                    "has_access": enrollment.has_access,
+                    "payment_status": enrollment.payment_status,
+                }
+            )
+            tree.append(node)
     done, total = _sum(tree)
     return {
         "subjects": tree,
@@ -110,6 +179,7 @@ def _subject(subject: Subject, seen: dict, unlocked: set) -> dict:
         "id": subject.public_id,
         "title": subject.title,
         "description": subject.description,
+        "is_sequential": subject.is_sequential,
         "done": done,
         "total": total,
         "percent": percent(done, total),

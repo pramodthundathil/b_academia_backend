@@ -153,7 +153,7 @@ def move_item(item, step: int) -> None:
 @transaction.atomic
 def add_material(
     course: Course, *, actor, kind: str, title: str, topic: Topic | None = None, url: str = "",
-    file_name: str = "", size: int = 0, duration_seconds: int = 0,
+    file_name: str = "", size: int = 0, duration_seconds: int = 0, is_required: bool | None = None,
 ) -> Material:  # fmt: skip
     """Add a link, or open an upload that `add_chunk` then fills."""
     if topic and topic.lesson.subject.course_id != course.pk:
@@ -180,7 +180,7 @@ def add_material(
         file_name="" if is_link else file_name,
         size=0 if is_link else size,
         ready=is_link,
-        is_required=kind == Material.Kind.RECORDING,
+        is_required=(kind == Material.Kind.RECORDING) if is_required is None else is_required,
         duration_seconds=duration_seconds,
         uploaded_by=actor,
     )

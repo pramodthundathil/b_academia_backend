@@ -11,6 +11,7 @@ WATCHED = 90  # percent of a recording that counts as watching it
 FASTEST = 2  # playback speed
 SPARE = 5  # seconds allowed for a slow network
 LONGEST_GAP = 600  # seconds one report may cover
+MAX_READING_REPORT = 60  # cap one foreground-reading report
 
 
 def merge(ranges: list[list[float]]) -> list[list[float]]:
@@ -37,6 +38,42 @@ def mark_opened(enrollment: Enrollment, material: Material) -> MaterialProgress:
         row.last_seen_at = now
         row.completed_at = row.completed_at or finished.get("completed_at")
         row.save(update_fields=["last_seen_at", "completed_at", "updated_at"])
+    return row
+
+
+@transaction.atomic
+def record_reading(
+    enrollment: Enrollment,
+    material: Material,
+    *,
+    seconds: int,
+    bookmarked: bool | None = None,
+    complete: bool = False,
+) -> MaterialProgress:
+    if material.kind == Material.Kind.RECORDING:
+        raise BusinessError("This is a recording.")
+    if seconds > MAX_READING_REPORT:
+        raise BusinessError("Reading reports may cover at most one minute.")
+
+    MaterialProgress.objects.get_or_create(
+        enrollment=enrollment, material=material, defaults={"academy_id": enrollment.academy_id}
+    )
+    row = MaterialProgress.objects.select_for_update().get(enrollment=enrollment, material=material)
+    row.reading_seconds += seconds
+    row.last_seen_at = timezone.now()
+    if bookmarked is not None:
+        row.bookmarked = bookmarked
+    if complete and row.completed_at is None:
+        row.completed_at = row.last_seen_at
+    row.save(
+        update_fields=[
+            "reading_seconds",
+            "last_seen_at",
+            "bookmarked",
+            "completed_at",
+            "updated_at",
+        ]
+    )
     return row
 
 

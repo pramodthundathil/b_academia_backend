@@ -219,11 +219,15 @@ class StudentPlanViewSet(TenantViewSet):
         "partial_update": "plan.manage",
         "destroy": "plan.manage",
     }
-    filters = {"course": "course__public_id", "active": "is_active"}
+    filters = {
+        "course": "course__public_id",
+        "subject": "subject__public_id",
+        "active": "is_active",
+    }
 
     def get_queryset(self):
         mine = selectors.courses_for(self.request.membership)
-        return StudentPlan.objects.filter(course__in=mine).select_related("course")
+        return StudentPlan.objects.filter(course__in=mine).select_related("course", "subject")
 
     def list(self, request):
         return self.paginated(self.filter_queryset(self.get_queryset()), StudentPlanSerializer)

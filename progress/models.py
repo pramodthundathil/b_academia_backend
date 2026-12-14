@@ -26,6 +26,8 @@ class MaterialProgress(TenantOwnedModel):
     percent = models.PositiveSmallIntegerField(default=0)
     watched_seconds = models.FloatField(default=0)  # counts replays too
     flagged = models.BooleanField(default=False)  # claimed more time than had passed
+    reading_seconds = models.PositiveIntegerField(default=0)
+    bookmarked = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["-last_seen_at", "-id"]

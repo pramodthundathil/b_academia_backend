@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     "assignments",
     "exams",
     "certificates",
+    "live",
     "api",
     "adminpanel",
 ]
@@ -205,6 +206,8 @@ CELERY_TASK_ROUTES = {
     "common.tasks.*": {"queue": "notifications"},
     "home_auth.tasks.*": {"queue": "notifications"},
     "notifications.tasks.*": {"queue": "notifications"},
+    "exams.tasks.*": {"queue": "notifications"},
+    "live.tasks.*": {"queue": "notifications"},
 }
 CELERY_BEAT_SCHEDULE = {
     "subscription-lifecycle": {
@@ -215,7 +218,20 @@ CELERY_BEAT_SCHEDULE = {
         "task": "tenants.tasks.expire_enrollments",
         "schedule": crontab(hour=0, minute=40),
     },
+    "exam-schedule": {
+        "task": "exams.tasks.process_exam_schedule",
+        "schedule": 60.0,
+    },
+    "live-class-reminders": {
+        "task": "live.tasks.process_live_class_reminders",
+        "schedule": 60.0,
+    },
 }
+
+# --- Live classes (Jitsi Meet) --------------------------------------------
+JITSI_DOMAIN = os.environ.get("JITSI_DOMAIN", "meet.jit.si").strip().rstrip("/")
+JITSI_APP_ID = os.environ.get("JITSI_APP_ID", "").strip()
+JITSI_APP_SECRET = os.environ.get("JITSI_APP_SECRET", "").strip()
 
 # --- Email ----------------------------------------------------------------
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
@@ -223,6 +239,7 @@ EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false").lower() == "true"
 EMAIL_TIMEOUT = 10
 EMAIL_BACKEND = (
     "django.core.mail.backends.smtp.EmailBackend"

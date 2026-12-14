@@ -116,6 +116,32 @@ def test_required_files_are_finished_by_opening(student, world, tenant):
     assert states(student, world) == ["completed", "open"]
 
 
+def test_pdf_reading_time_bookmark_and_completion_are_saved(student, world, tenant):
+    with tenant(world.academy):
+        pdf = world.add(world.topics[0], "reference", True)
+        pdf.file_name = "reading.pdf"
+        pdf.save(update_fields=["file_name"])
+    url = f"/api/v1/learn/materials/{pdf.public_id}/read/"
+
+    assert student.post(url, {"seconds": 20}, format="json").json() == {
+        "reading_seconds": 20,
+        "bookmarked": False,
+        "completed": False,
+    }
+    saved = student.post(url, {"bookmarked": True}, format="json")
+    assert saved.json()["bookmarked"] and saved.json()["reading_seconds"] == 20
+    done = student.post(url, {"seconds": 40, "complete": True}, format="json")
+    assert done.json() == {"reading_seconds": 60, "bookmarked": True, "completed": True}
+    material = next(
+        m
+        for m in student.get(topic_url(world, 0)).json()["materials"]
+        if m["id"] == str(pdf.public_id)
+    )
+    progress = material["progress"]
+    assert progress["reading_seconds"] == 60 and progress["bookmarked"] and progress["completed"]
+    assert student.post(url, {"seconds": 61}, format="json").status_code == 400
+
+
 def test_adding_and_hiding_lessons_later(student, world, tenant):
     finish(student, world.videos[0])
     finish(student, world.videos[1])
@@ -241,3 +267,35 @@ def test_place_is_kept_after_skipping_and_after_finishing(student, world):
     report(student, video, [[10, 15]], 15)  # watching it again
     opened(student, video)
     assert place() == 15
+
+
+def test_course_files_include_unlocked_lesson_materials(student, world, tenant):
+    from courses.models import Material
+
+    with tenant(world.academy):
+        course_wide = Material.objects.create(
+            academy=world.academy,
+            course=world.course,
+            topic=None,
+            kind="link",
+            title="Course Guide",
+            url="https://example.com",
+            ready=True,
+        )
+        lesson1_ref = world.add(world.topics[0], "link", False)
+        lesson2_ref = world.add(world.topics[1], "link", False)
+
+    # Lesson 1 is open and Lesson 2 is locked: only whole-course + Lesson 1 files show (no videos).
+    mats = student.get(course_url(world)).json()["materials"]
+    ids = {m["id"] for m in mats}
+    assert str(course_wide.public_id) in ids
+    assert str(lesson1_ref.public_id) in ids
+    assert str(lesson2_ref.public_id) not in ids
+    assert str(world.videos[0].public_id) not in ids
+
+    # Completing Lesson 1 unlocks Lesson 2 files too (still excluding videos).
+    finish(student, world.videos[0])
+    mats = student.get(course_url(world)).json()["materials"]
+    ids = {m["id"] for m in mats}
+    assert str(lesson2_ref.public_id) in ids
+    assert str(world.videos[1].public_id) not in ids

@@ -4,7 +4,7 @@ from common import richtext
 from common.gst import STATE_NAMES
 from courses import files
 from courses.models import Category, Course, Lesson, Material, Subject, Topic
-from enrollments.models import Enrollment, EnrollmentLog, Payment, StudentPlan
+from enrollments.models import Enrollment, EnrollmentLog, Payment, StudentPlan, SubjectAccess
 from progress.models import MaterialProgress
 from rbac.models import Membership, Role
 from tenants.models import Academy, AcademyBranding, PlatformInvoice
@@ -95,13 +95,37 @@ class RoleInput(serializers.Serializer):
 
 # --- academy -----------------------------------------------------------------
 class AcademySerializer(IdMixin, serializers.ModelSerializer):
+    razorpay_key_secret = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, write_only=True
+    )
+    razorpay_webhook_secret = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, write_only=True
+    )
+    razorpay_configured = serializers.SerializerMethodField()
+
     class Meta:
         model = Academy
         fields = [
             "id", "name", "slug", "status", "country", "timezone", "currency", "legal_name",
-            "gstin", "billing_address", "state",
+            "gstin", "billing_address", "state", "razorpay_key_id", "razorpay_key_secret",
+            "razorpay_webhook_secret", "razorpay_configured",
         ]  # fmt: skip
         read_only_fields = ["slug", "status", "currency", "country"]
+
+    def get_razorpay_configured(self, obj) -> bool:
+        return obj.is_razorpay_ready
+
+    def _clean_secret(self, value: str) -> str:
+        return value.strip().strip("\"'").strip()
+
+    def validate_razorpay_key_id(self, value: str) -> str:
+        return self._clean_secret(value)
+
+    def validate_razorpay_key_secret(self, value: str) -> str:
+        return self._clean_secret(value)
+
+    def validate_razorpay_webhook_secret(self, value: str) -> str:
+        return self._clean_secret(value)
 
     def validate(self, data):
         get = lambda key: data.get(key, getattr(self.instance, key))  # noqa: E731
@@ -269,17 +293,32 @@ class WatchInput(serializers.Serializer):
     duration = serializers.FloatField(min_value=1, max_value=86400)
 
 
+class ReadingInput(serializers.Serializer):
+    seconds = serializers.IntegerField(min_value=0, max_value=60, default=0)
+    bookmarked = serializers.BooleanField(required=False)
+    complete = serializers.BooleanField(required=False, default=False)
+
+
 class StudentPlanSerializer(IdMixin, serializers.ModelSerializer):
     course = TenantField(Course)
+    subject = TenantField(Subject, required=False, allow_null=True)
+    subject_title = serializers.CharField(source="subject.title", read_only=True, default="")
     type_label = serializers.CharField(source="get_type_display", read_only=True)
 
     class Meta:
         model = StudentPlan
-        fields = ["id", "course", "name", "type", "type_label", "price", "grace_days", "is_active"]
+        fields = [
+            "id", "course", "subject", "subject_title", "name", "type", "type_label", "price",
+            "grace_days", "is_active",
+        ]  # fmt: skip
 
     def validate(self, data):
         if self.instance:
             data.pop("course", None)
+        course = data.get("course") or getattr(self.instance, "course", None)
+        subject = data.get("subject", getattr(self.instance, "subject", None))
+        if subject and course and subject.course_id != course.pk:
+            raise serializers.ValidationError({"subject": ["Choose a subject of this course."]})
         kind = data.get("type", getattr(self.instance, "type", None))
         price = data.get("price", getattr(self.instance, "price", 0))
         if kind == StudentPlan.Type.FREE:
@@ -290,6 +329,21 @@ class StudentPlanSerializer(IdMixin, serializers.ModelSerializer):
 
 
 # --- enrolments ------------------------------------------------------------------
+class SubjectAccessSerializer(IdMixin, serializers.ModelSerializer):
+    subject_id = serializers.UUIDField(source="subject.public_id")
+    subject = serializers.CharField(source="subject.title")
+    plan_id = serializers.UUIDField(source="plan.public_id")
+    plan = serializers.CharField(source="plan.name")
+
+    class Meta:
+        model = SubjectAccess
+        fields = [
+            "id", "subject_id", "subject", "plan_id", "plan", "amount", "payment_status",
+            "has_access", "subscription_valid_until", "granted_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
 class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
     student = serializers.CharField(source="student.user.full_name")
     student_id = serializers.UUIDField(source="student.public_id")
@@ -298,14 +352,17 @@ class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
     course_id = serializers.UUIDField(source="course.public_id")
     plan = serializers.CharField(source="plan.name")
     plan_price = serializers.DecimalField(source="plan.price", max_digits=12, decimal_places=2)
+    currency = serializers.CharField(source="academy.currency")
     recurring = serializers.SerializerMethodField()
+    subject_accesses = SubjectAccessSerializer(many=True, read_only=True)
 
     class Meta:
         model = Enrollment
         fields = [
             "id", "student", "student_id", "student_email", "course", "course_id", "plan",
-            "plan_price", "recurring", "status", "has_access", "starts_at", "access_expires_at",
-            "subscription_valid_until", "created_at",
+            "plan_price", "currency", "recurring", "status", "access_scope", "payment_status",
+            "has_access", "starts_at", "access_expires_at", "subscription_valid_until",
+            "subject_accesses", "created_at",
         ]  # fmt: skip
         read_only_fields = fields
 
@@ -323,7 +380,9 @@ class EnrollmentLogSerializer(IdMixin, serializers.ModelSerializer):
 
 
 class PaymentInput(serializers.Serializer):
-    method = serializers.ChoiceField(Payment.Method.choices, required=False, allow_blank=True)
+    method = serializers.ChoiceField(
+        [(m.value, m.label) for m in Payment.MANUAL_METHODS], required=False, allow_blank=True
+    )
     reference = serializers.CharField(max_length=120, required=False, allow_blank=True)
     reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
 
@@ -332,6 +391,37 @@ class EnrollInput(PaymentInput):
     student = TenantField(Membership)
     course = TenantField(Course)
     plan = TenantField(StudentPlan)
+    subject = TenantField(Subject, required=False, allow_null=True)
+    subjects = TenantField(Subject, many=True, required=False)
+    payment_mode = serializers.ChoiceField(
+        ["razorpay", "manual", "without_payment"], required=False, allow_blank=True
+    )
+
+
+class RecordPaymentInput(PaymentInput):
+    subject_access = TenantField(SubjectAccess, required=False, allow_null=True)
+    subject = TenantField(Subject, required=False, allow_null=True)
+
+
+class GrantAccessInput(serializers.Serializer):
+    subject_access = TenantField(SubjectAccess, required=False, allow_null=True)
+    subject = TenantField(Subject, required=False, allow_null=True)
+    reason = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+
+
+class RenewInput(PaymentInput):
+    subject_access = TenantField(SubjectAccess, required=False, allow_null=True)
+    subject = TenantField(Subject, required=False, allow_null=True)
+
+
+class StudentPayInput(serializers.Serializer):
+    subject_access = TenantField(SubjectAccess, required=False, allow_null=True)
+    subject = TenantField(Subject, required=False, allow_null=True)
+
+
+class StudentConfirmInput(PaymentProofInput):
+    subject_access = TenantField(SubjectAccess, required=False, allow_null=True)
+    subject = TenantField(Subject, required=False, allow_null=True)
 
 
 class ReasonInput(serializers.Serializer):
@@ -345,6 +435,8 @@ class ExtendInput(ReasonInput):
 class PaymentSerializer(IdMixin, serializers.ModelSerializer):
     student = serializers.CharField(source="enrollment.student.user.full_name")
     course = serializers.CharField(source="enrollment.course.title")
+    subject = serializers.CharField(source="subject_access.subject.title", default="")
+    subject_id = serializers.UUIDField(source="subject_access.subject.public_id", default=None)
     enrollment_id = serializers.UUIDField(source="enrollment.public_id")
     method_label = serializers.CharField(source="get_method_display")
     recorded_by = serializers.CharField(source="recorded_by.full_name", default="")
@@ -352,8 +444,8 @@ class PaymentSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = [
-            "id", "student", "course", "enrollment_id", "amount", "currency", "method_label",
-            "reference", "paid_at", "recorded_by",
+            "id", "student", "course", "subject", "subject_id", "enrollment_id", "amount",
+            "currency", "method_label", "reference", "paid_at", "recorded_by",
         ]  # fmt: skip
         read_only_fields = fields
 

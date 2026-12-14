@@ -1,0 +1,83 @@
+from zoneinfo import ZoneInfo
+
+from celery import shared_task
+from django.conf import settings
+from django.utils import timezone
+from django.utils.formats import date_format
+
+from common.tasks import send_email
+from home_auth.models import User
+from live.models import LiveClass
+
+
+def format_when(dt, academy) -> str:
+    if not dt:
+        return ""
+    local_dt = timezone.localtime(dt, ZoneInfo(academy.timezone))
+    return f"{date_format(local_dt, 'j M Y, g:i A')} ({academy.timezone})"
+
+
+def live_class_url(live_class: LiveClass) -> str:
+    return f"{settings.WEB_URL}/learn/{live_class.course.public_id}/live/{live_class.public_id}"
+
+
+@shared_task
+def send_live_class_emails(live_class_id: int, user_ids: list[int], event: str) -> None:
+    """Email eligible course students about a scheduled, updated, live, or cancelled class."""
+    lc = (
+        LiveClass.objects.all_tenants()
+        .select_related("academy", "course", "lesson__subject", "topic")
+        .filter(pk=live_class_id)
+        .first()
+    )
+    if lc is None or not user_ids:
+        return
+    when_text = format_when(lc.scheduled_at, lc.academy)
+    topic_line = f"Topic: {lc.topic.title}\n" if lc.topic else ""
+    details = (
+        f"Course: {lc.course.title}\n"
+        f"Lesson: {lc.lesson.title}\n"
+        f"{topic_line}"
+        f"Scheduled time: {when_text}\n"
+        f"Duration: {lc.duration_minutes} minutes"
+    )
+    url = live_class_url(lc)
+    button = "Open live class"
+
+    if event == "scheduled":
+        subject = f"Live class scheduled: {lc.title}"
+        heading = f"New live class: {lc.title}"
+        intro = f'A live class "{lc.title}" has been scheduled for {when_text}.'
+    elif event == "rescheduled":
+        subject = f"Live class rescheduled: {lc.title}"
+        heading = f"Updated live class time: {lc.title}"
+        intro = f'The live class "{lc.title}" has a new time: {when_text}.'
+    elif event == "started":
+        subject = f"Live class started: {lc.title}"
+        heading = f"{lc.title} is live now"
+        intro = f'Your live class "{lc.title}" (scheduled for {when_text}) has started. Join now.'
+        button = "Join live class"
+    elif event == "reminder":
+        subject = f"Reminder: {lc.title} starts soon"
+        heading = "Your live class starts soon"
+        intro = f'Your live class "{lc.title}" starts at {when_text}.'
+        button = "Join live class"
+    else:
+        subject = f"Live class cancelled: {lc.title}"
+        heading = f"Live class cancelled: {lc.title}"
+        intro = f'The live class "{lc.title}" scheduled for {when_text} has been cancelled.'
+        button = ""
+        url = ""
+
+    users = User.objects.filter(pk__in=user_ids, is_active=True)
+    for user in users:
+        body = f"Hi {user.get_short_name()},\n\n{intro}\n\n{details}"
+        send_email.delay(user.email, subject, heading, body, button, url)
+
+
+@shared_task
+def process_live_class_reminders() -> int:
+    """Periodic task: send 10-minute-before reminders for upcoming live classes."""
+    from live import services
+
+    return services.send_due_reminders(all_tenants=True)

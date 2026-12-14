@@ -9,7 +9,7 @@ from common.richtext import has_text
 from courses import files
 from courses.models import Course, Lesson, Subject
 from exams import grades
-from exams.models import Answer, Attempt, Exam, Question
+from exams.models import REATTEND_COOLDOWN_DAYS, Answer, Attempt, Exam, ExamActivity, Question
 
 
 class FileSerializer(IdMixin, serializers.Serializer):
@@ -181,13 +181,14 @@ class ExamSerializer(IdMixin, serializers.ModelSerializer):
     requests = serializers.IntegerField(read_only=True, default=0)
     to_mark = serializers.IntegerField(read_only=True, default=0)
     taken = serializers.IntegerField(read_only=True, default=0)
+    reattend_wait_days = serializers.IntegerField(read_only=True, default=REATTEND_COOLDOWN_DAYS)
 
     class Meta:
         model = Exam
         fields = [
             "id", "course", "lessons", "title", "instructions", "duration_minutes",
-            "pass_percentage", "max_attempts", "needs_approval", "is_published",
-            "questions_count", "total_marks", "requests", "to_mark", "taken",
+            "pass_percentage", "max_attempts", "needs_approval", "reattend_wait_days",
+            "is_published", "questions_count", "total_marks", "requests", "to_mark", "taken",
         ]  # fmt: skip
         read_only_fields = ["is_published"]
         extra_kwargs = {"pass_percentage": {"required": False}}
@@ -256,10 +257,16 @@ class AttemptRow(IdMixin, serializers.ModelSerializer):
         model = Attempt
         fields = [
             "id", "student", "exam", "exam_id", "course_id", "status", "wanted_at", "note",
-            "opens_at", "closes_at", "reply", "started_at", "submitted_at", "score", "max_score",
-            "percent", "passed",
+            "is_reschedule", "is_reattend", "rescheduled_at", "reschedule_count",
+            "opens_at", "closes_at", "missed_at", "reply", "started_at", "submitted_at",
+            "score", "max_score", "percent", "passed",
         ]  # fmt: skip
         read_only_fields = fields
+
+
+class RescheduleAttemptInput(serializers.Serializer):
+    opens_at = serializers.DateTimeField()
+    reply = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
 class DecideInput(serializers.Serializer):
@@ -288,6 +295,11 @@ class RequestInput(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
+class ReattendInput(serializers.Serializer):
+    wanted_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
 class AnswerItem(serializers.Serializer):
     question = serializers.UUIDField()
     chosen = serializers.ListField(
@@ -304,8 +316,41 @@ class MyAttemptSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = Attempt
         fields = [
-            "id", "status", "wanted_at", "note", "opens_at", "closes_at", "reply", "started_at",
-            "ends_at", "submitted_at", "score", "max_score", "percent", "passed",
+            "id", "status", "wanted_at", "note", "is_reschedule", "is_reattend",
+            "rescheduled_at", "reschedule_count", "opens_at", "closes_at", "missed_at",
+            "reply", "started_at", "ends_at", "submitted_at", "score", "max_score",
+            "percent", "passed",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+class ExamActivitySerializer(IdMixin, serializers.ModelSerializer):
+    action_label = serializers.CharField(source="get_action_display", read_only=True)
+    actor = serializers.CharField(source="actor.full_name", default="")
+    attempt_id = serializers.UUIDField(source="attempt.public_id", default=None)
+
+    class Meta:
+        model = ExamActivity
+        fields = [
+            "id", "action", "action_label", "attempt_id", "actor", "note", "details", "created_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+class ExamActivityRowSerializer(IdMixin, serializers.ModelSerializer):
+    action_label = serializers.CharField(source="get_action_display", read_only=True)
+    actor = serializers.CharField(source="actor.full_name", default="")
+    attempt_id = serializers.UUIDField(source="attempt.public_id", default=None)
+    student = serializers.CharField(source="enrollment.student.user.full_name", read_only=True)
+    enrollment_id = serializers.UUIDField(source="enrollment.public_id", read_only=True)
+    exam = serializers.CharField(source="exam.title", read_only=True)
+    exam_id = serializers.UUIDField(source="exam.public_id", read_only=True)
+
+    class Meta:
+        model = ExamActivity
+        fields = [
+            "id", "student", "enrollment_id", "exam", "exam_id", "action", "action_label",
+            "attempt_id", "actor", "note", "details", "created_at",
         ]  # fmt: skip
         read_only_fields = fields
 
@@ -329,6 +374,7 @@ class MyExamSerializer(IdMixin, serializers.ModelSerializer):
         info = dict(self.context["status"][obj.pk])
         for key in ("attempt", "best", "last"):
             info[key] = MyAttemptSerializer(info[key]).data if info[key] else None
+        info["activities"] = ExamActivitySerializer(info["activities"], many=True).data
         return {**super().to_representation(obj), **info}
 
 

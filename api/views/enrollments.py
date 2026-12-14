@@ -7,16 +7,23 @@ from api.serializers import (
     EnrollmentLogSerializer,
     EnrollmentSerializer,
     ExtendInput,
-    PaymentInput,
+    GrantAccessInput,
     PaymentSerializer,
     ReasonInput,
+    RecordPaymentInput,
+    RenewInput,
 )
 from api.views.base import TenantViewSet
 from courses.selectors import is_trainer
 from enrollments import selectors, services
 from enrollments.models import Payment
 
-PAYMENT_LINKS = ("enrollment__student__user", "enrollment__course", "recorded_by")
+PAYMENT_LINKS = (
+    "enrollment__student__user",
+    "enrollment__course",
+    "subject_access__subject",
+    "recorded_by",
+)
 
 
 class EnrollmentViewSet(TenantViewSet):
@@ -24,6 +31,8 @@ class EnrollmentViewSet(TenantViewSet):
         "list": "enrollment.view",
         "retrieve": "enrollment.view",
         "create": "enrollment.create",
+        "record_payment": "enrollment.create",
+        "grant_access": "enrollment.create",
         "renew": "enrollment.create",
         "extend": "enrollment.extend",
         "freeze": "enrollment.extend",
@@ -82,9 +91,17 @@ class EnrollmentViewSet(TenantViewSet):
     def revoke(self, request, public_id):
         return self._act(services.revoke, ReasonInput)
 
+    @action(detail=True, methods=["post"], url_path="record-payment")
+    def record_payment(self, request, public_id):
+        return self._act(services.record_manual_payment, RecordPaymentInput)
+
+    @action(detail=True, methods=["post"], url_path="grant-access")
+    def grant_access(self, request, public_id):
+        return self._act(services.grant_without_payment, GrantAccessInput)
+
     @action(detail=True, methods=["post"])
     def renew(self, request, public_id):
-        return self._act(services.renew, PaymentInput)
+        return self._act(services.renew, RenewInput)
 
 
 class PaymentViewSet(TenantViewSet):
