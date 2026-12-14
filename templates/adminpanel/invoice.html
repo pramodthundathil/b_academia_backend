@@ -1,0 +1,25 @@
+{% extends "adminpanel/base.html" %}
+{% load panel static %}
+{% block title %}{{ invoice.number }}{% endblock %}
+{% block content %}
+<a class="crumb no-print" href="{% url 'adminpanel:invoices' %}">{% icon "back" "size-4" %}Invoices</a>
+<header class="head no-print">
+  <h1 class="flex items-center gap-3">{{ invoice.number }} {% badge invoice.status invoice.get_status_display %}</h1>
+  <div class="flex flex-wrap gap-2"><button type="button" class="btn btn-quiet" data-print>{% icon "print" %}Print or save PDF</button>{% if invoice.status == "pending" %}<a class="btn btn-danger-quiet" href="{% url 'adminpanel:invoice_void' invoice.public_id %}" data-dialog>Void</a><a class="btn btn-primary" href="{% url 'adminpanel:invoice_paid' invoice.public_id %}" data-dialog>Mark as paid</a>{% endif %}</div>
+</header>
+<article class="card max-w-3xl">
+  <div class="mb-8 flex flex-wrap justify-between gap-6"><img src="{% static 'brand/bacademia-logo-horizontal-light.svg' %}" alt="B Academia" class="h-8 w-auto self-start"><div class="sm:text-right"><p class="font-display text-lg font-semibold">Tax invoice</p><p>{{ invoice.number }}</p><p class="text-ink-2">Issued {{ invoice.issued_at|date:"j M Y" }}</p><p class="text-ink-2">Due {{ invoice.due_at|date:"j M Y" }}</p>{% if invoice.status == "void" %}<p class="font-semibold text-bad">Void</p>{% endif %}</div></div>
+  <div class="grid gap-6 sm:grid-cols-2">
+    <div><p class="text-ink-2">From</p><p class="font-medium">{{ invoice.seller.name }}</p><p class="whitespace-pre-line">{{ invoice.seller.address }}</p><p>{{ invoice.seller.state_name }}</p><p>GSTIN {{ invoice.seller.gstin }}</p></div>
+    <div><p class="text-ink-2">Billed to</p><p class="font-medium">{{ invoice.buyer.name }}</p><p class="whitespace-pre-line">{{ invoice.buyer.address }}</p><p>{{ invoice.buyer.contact }}, {{ invoice.buyer.email }}</p><p>GSTIN {{ invoice.buyer.gstin|default:"not registered" }}</p><p>Place of supply: {{ invoice.place_of_supply }}</p></div>
+  </div>
+  <div class="overflow-x-auto"><table class="table table-fixed-rows mt-8"><thead><tr><th scope="col">Item</th><th scope="col">SAC</th><th scope="col" class="num">Amount ({{ invoice.currency }})</th></tr></thead><tbody>
+    <tr><td>{{ invoice.plan.name }} plan, {{ invoice.period_label|lower }}{% if invoice.prices_include_gst %}<small>Price includes GST</small>{% endif %}</td><td>{{ invoice.seller.sac_code }}</td><td class="num">{{ invoice.list_price|money }}</td></tr>
+    {% if invoice.discount_amount %}<tr><td colspan="2">Discount: {{ invoice.discount_name }}</td><td class="num">−{{ invoice.discount_amount|money }}</td></tr>{% endif %}
+    <tr><td colspan="2">Taxable value</td><td class="num">{{ invoice.amount|money }}</td></tr>
+    {% if invoice.igst %}<tr><td colspan="2">IGST {{ invoice.gst_rate|floatformat }}%</td><td class="num">{{ invoice.igst|money }}</td></tr>{% else %}<tr><td colspan="2">CGST {{ half_rate|floatformat }}%</td><td class="num">{{ invoice.cgst|money }}</td></tr><tr><td colspan="2">SGST {{ half_rate|floatformat }}%</td><td class="num">{{ invoice.sgst|money }}</td></tr>{% endif %}
+    <tr class="total"><th scope="row" colspan="2">Total</th><td class="num">{{ invoice.total|money }}</td></tr></tbody></table></div>
+  {% if invoice.paid_at %}<p class="mt-6">Paid on {{ invoice.paid_at|date:"j M Y" }}, reference {{ invoice.payment_reference }}. Covers {{ invoice.period_start|date:"j M Y" }} to {{ invoice.period_end|date:"j M Y" }}.</p>{% elif invoice.status == "pending" and invoice.seller.payment_details %}<div class="mt-6"><p class="text-ink-2">How to pay</p><p class="whitespace-pre-line">{{ invoice.seller.payment_details }}</p></div>{% endif %}
+  <p class="mt-6 text-sm text-ink-2">Tax is not payable on reverse charge. <a class="link no-print" href="{% url 'adminpanel:academy' invoice.academy.public_id %}">Open {{ invoice.academy.name }}</a></p>
+</article>
+{% endblock %}

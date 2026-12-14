@@ -1,0 +1,41 @@
+{% extends "adminpanel/base.html" %}
+{% load panel static %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<header class="head">
+  <div><h1>Hello, {{ user.full_name|truncatewords:1|cut:" …" }}</h1><p class="sub">Here is how B Academia is doing.</p></div>
+  <nav class="seg" aria-label="Date range">{% for value, label in ranges.items %}<a href="?days={{ value }}"{% if value == days %} class="seg-on" aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+</header>
+<section class="stage">
+  <img src="{% static 'brand/bacademia-mark-white.svg' %}" alt="" class="stage-mark">
+  <div><p class="text-white/85">Monthly recurring revenue</p><p class="big">{{ currency }} {{ stats.mrr|money }}</p></div>
+  <dl class="flex flex-wrap gap-x-10 gap-y-4">
+    <div><dt>Collected, last {% for v, l in ranges.items %}{% if v == days %}{{ l }}{% endif %}{% endfor %}</dt><dd>{{ currency }} {{ stats.collected|money }}</dd></div>
+    <div><dt>Unpaid invoices</dt><dd>{{ currency }} {{ stats.outstanding|money }}</dd></div>
+  </dl>
+</section>
+<section class="stats" aria-label="Academies">
+  <a class="stat" href="{% url 'adminpanel:academies' %}?status=active"><i class="tile tile-ok">{% icon "building" %}</i><b>{{ stats.active }}</b><span>Active academies</span></a>
+  <a class="stat" href="{% url 'adminpanel:academies' %}?status=trial"><i class="tile">{% icon "clock" %}</i><b>{{ stats.trial }}</b><span>On trial</span></a>
+  <a class="stat" href="{% url 'adminpanel:academies' %}?status=suspended"><i class="tile tile-warn">{% icon "pause" %}</i><b>{{ stats.suspended }}</b><span>Suspended</span></a>
+  <div class="stat"><i class="tile">{% icon "plus" %}</i><b>{{ stats.signups }}</b><span>New academies</span></div>
+  <div class="stat"><i class="tile tile-bad">{% icon "close" %}</i><b>{{ stats.churned }}</b><span>Cancelled</span></div>
+  <div class="stat"><i class="tile">{% icon "users" %}</i><b>{{ stats.students }}</b><span>Active students</span></div>
+</section>
+<div class="grid items-start gap-5 xl:grid-cols-2">
+  <section class="card card-flush">
+    <header class="card-head">{% icon "clock" "size-5 text-violet-ink" %}<h2>Trials ending this week</h2></header>
+    {% if trials %}<ul class="rows">{% for s in trials %}<li><a class="row-link" href="{% url 'adminpanel:academy' s.academy.public_id %}">{% avatar s.academy.name %}<span class="min-w-0 flex-1"><b>{{ s.academy.name }}</b><small>{{ s.plan.name }} plan</small></span><span class="badge badge-warn">{{ s.trial_days_left }} day{{ s.trial_days_left|pluralize }} left</span></a></li>{% endfor %}</ul>
+    {% else %}<div class="empty empty-small"><i class="tile tile-ok">{% icon "check" %}</i><p>No trials end in the next 7 days.</p></div>{% endif %}
+  </section>
+  <section class="card card-flush">
+    <header class="card-head">{% icon "bill" "size-5 text-violet-ink" %}<h2>Overdue invoices</h2><a class="link" href="{% url 'adminpanel:invoices' %}">See all</a></header>
+    {% if overdue %}<ul class="rows">{% for i in overdue %}<li><a class="row-link" href="{% url 'adminpanel:invoice' i.public_id %}">{% avatar i.academy.name %}<span class="min-w-0 flex-1"><b>{{ i.academy.name }}</b><small>{{ i.number }}, due {{ i.due_at|date:"j M Y" }}</small></span><span class="font-semibold tabular-nums text-bad">{{ i.total|money }}</span></a></li>{% endfor %}</ul>
+    {% else %}<div class="empty empty-small"><i class="tile tile-ok">{% icon "check" %}</i><p>No invoices are overdue.</p></div>{% endif %}
+  </section>
+  <section class="card card-flush xl:col-span-2">
+    <header class="card-head">{% icon "clock" "size-5 text-violet-ink" %}<h2>Recent activity</h2><a class="link" href="{% url 'adminpanel:audit' %}">See all</a></header>
+    {% if activity %}<ul class="rows">{% for a in activity %}<li class="row-link">{% avatar a.actor.full_name|default:"System" %}<span class="min-w-0 flex-1"><b>{{ a.action|action_name }}</b><small>{{ a.object_label }}, by {{ a.actor.full_name|default:"System" }}</small></span><time class="shrink-0 text-xs text-ink-2" datetime="{{ a.created_at|date:'c' }}">{{ a.created_at|timesince }} ago</time></li>{% endfor %}</ul>{% else %}<div class="empty empty-small"><i class="tile">{% icon "inbox" %}</i><p>Actions taken in this panel will appear here.</p></div>{% endif %}
+  </section>
+</div>
+{% endblock %}

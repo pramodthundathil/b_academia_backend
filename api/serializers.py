@@ -1,0 +1,401 @@
+from rest_framework import serializers
+
+from common import richtext
+from common.gst import STATE_NAMES
+from courses import files
+from courses.models import Category, Course, Lesson, Material, Subject, Topic
+from enrollments.models import Enrollment, EnrollmentLog, Payment, StudentPlan
+from progress.models import MaterialProgress
+from rbac.models import Membership, Role
+from tenants.models import Academy, AcademyBranding, PlatformInvoice
+
+
+class TenantField(serializers.SlugRelatedField):
+    """A link to another record of the same academy, by public ID."""
+
+    def __init__(self, model=None, **kwargs):
+        self.model = model
+        if model is not None and not kwargs.get("read_only"):
+            kwargs["queryset"] = model._base_manager.none()  # replaced per request below
+        super().__init__(slug_field="public_id", **kwargs)
+
+    def get_queryset(self):
+        return self.model.objects.all()
+
+    def to_representation(self, obj):
+        return str(obj.public_id)
+
+
+class RichTextField(serializers.CharField):
+    """Formatted text. It is cleaned here, on the way in, so what is stored is always safe."""
+
+    def __init__(self, **kwargs):
+        super().__init__(
+            **{"required": False, "allow_blank": True, "max_length": richtext.MAX_LENGTH, **kwargs}
+        )
+
+    def to_internal_value(self, data) -> str:
+        return richtext.clean(super().to_internal_value(data))
+
+
+class IdMixin(serializers.Serializer):
+    id = serializers.UUIDField(source="public_id", read_only=True)
+
+
+# --- people ------------------------------------------------------------------
+class MemberSerializer(IdMixin, serializers.ModelSerializer):
+    full_name = serializers.CharField(source="user.full_name")
+    email = serializers.EmailField(source="user.email")
+    phone = serializers.CharField(source="user.phone", allow_null=True)
+    role = serializers.CharField(source="role.name")
+    role_id = serializers.UUIDField(source="role.public_id")
+
+    class Meta:
+        model = Membership
+        fields = [
+            "id", "full_name", "email", "phone", "role", "role_id", "status", "joined_at",
+            "created_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+class PersonInput(serializers.Serializer):
+    full_name = serializers.CharField(max_length=150)
+    email = serializers.EmailField()
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+
+
+class NewPersonInput(PersonInput):
+    role = TenantField(Role, required=False)
+
+
+class AssignRoleInput(serializers.Serializer):
+    role = TenantField(Role)
+
+
+class EditPersonInput(serializers.Serializer):
+    full_name = serializers.CharField(max_length=150)
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True, allow_null=True)
+
+
+class RoleSerializer(IdMixin, serializers.ModelSerializer):
+    permissions = serializers.SlugRelatedField("codename", many=True, read_only=True)
+    people = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Role
+        fields = ["id", "name", "base_type", "is_system", "permissions", "people"]
+        read_only_fields = fields
+
+
+class RoleInput(serializers.Serializer):
+    name = serializers.CharField(max_length=80)
+    permissions = serializers.ListField(child=serializers.CharField(max_length=64), max_length=200)
+
+
+# --- academy -----------------------------------------------------------------
+class AcademySerializer(IdMixin, serializers.ModelSerializer):
+    class Meta:
+        model = Academy
+        fields = [
+            "id", "name", "slug", "status", "country", "timezone", "currency", "legal_name",
+            "gstin", "billing_address", "state",
+        ]  # fmt: skip
+        read_only_fields = ["slug", "status", "currency", "country"]
+
+    def validate(self, data):
+        get = lambda key: data.get(key, getattr(self.instance, key))  # noqa: E731
+        gstin, state = get("gstin"), get("state")
+        if get("country").strip().lower() == "india" and not state:
+            raise serializers.ValidationError({"state": ["Choose a state. GST depends on it."]})
+        if gstin and state and gstin[:2] != state:
+            raise serializers.ValidationError(
+                {"gstin": [f"This GSTIN is not from {STATE_NAMES[state]}."]}
+            )
+        return data
+
+
+class BrandingSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AcademyBranding
+        fields = ["primary_color", "secondary_color", "support_email", "support_phone"]
+
+
+class PaymentProofInput(serializers.Serializer):
+    payment_id = serializers.CharField(max_length=40)
+    signature = serializers.CharField(max_length=128)
+
+
+class InvoiceSerializer(IdMixin, serializers.ModelSerializer):
+    plan = serializers.CharField(source="plan.name")
+    total = serializers.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        model = PlatformInvoice
+        fields = [
+            "id", "number", "plan", "period_label", "status", "currency", "list_price",
+            "discount_name", "discount_amount", "amount", "cgst", "sgst", "igst", "tax", "total",
+            "gst_rate", "issued_at", "due_at", "paid_at", "period_start", "period_end",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+# --- courses -------------------------------------------------------------------
+class CategorySerializer(IdMixin, serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["id", "name"]
+
+
+class CourseSerializer(IdMixin, serializers.ModelSerializer):
+    category = TenantField(Category, required=False, allow_null=True)
+    category_name = serializers.CharField(source="category.name", read_only=True, default="")
+    students = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Course
+        fields = [
+            "id", "title", "description", "category", "category_name", "level", "language",
+            "status", "access_months", "pass_percentage", "certificate_enabled", "students",
+            "created_at",
+        ]  # fmt: skip
+        read_only_fields = ["status", "created_at"]
+
+
+class TopicSerializer(IdMixin, serializers.ModelSerializer):
+    lesson = TenantField(Lesson, write_only=True)
+    description = RichTextField()
+    recordings = serializers.IntegerField(read_only=True, default=0)
+    references = serializers.IntegerField(read_only=True, default=0)
+
+    class Meta:
+        model = Topic
+        fields = [
+            "id", "lesson", "title", "description", "is_published", "is_required",
+            "duration_minutes", "recordings", "references",
+        ]  # fmt: skip
+
+
+class LessonSerializer(IdMixin, serializers.ModelSerializer):
+    subject = TenantField(Subject, write_only=True)
+    description = RichTextField()
+    topics = TopicSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Lesson
+        fields = ["id", "subject", "title", "description", "is_published", "topics"]
+
+
+class SubjectSerializer(IdMixin, serializers.ModelSerializer):
+    course = TenantField(Course, write_only=True)
+    description = RichTextField()
+    lessons = LessonSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Subject
+        fields = [
+            "id", "course", "title", "description", "is_published", "is_sequential", "lessons",
+        ]  # fmt: skip
+
+
+class MaterialSerializer(IdMixin, serializers.ModelSerializer):
+    """Needs `membership` in the context: links are signed for that person."""
+
+    topic_id = serializers.UUIDField(source="topic.public_id", default=None)
+    topic = serializers.CharField(source="topic.title", default="")
+    related_video = serializers.UUIDField(source="related_video.public_id", default=None)
+    by = serializers.CharField(source="uploaded_by.full_name", default="")
+    view = serializers.SerializerMethodField()
+    link = serializers.SerializerMethodField()
+    mine = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Material
+        fields = [
+            "id", "kind", "title", "description", "is_required", "related_video", "topic",
+            "topic_id", "file_name", "size", "duration_seconds", "view", "link", "mine", "by",
+            "created_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+    def get_view(self, obj) -> str:
+        return files.viewer(obj.file_name)
+
+    def get_link(self, obj) -> str:
+        return obj.url or files.link_for(obj, self.context["membership"])
+
+    def get_mine(self, obj) -> bool:
+        return obj.uploaded_by_id == self.context["membership"].user_id
+
+
+class MaterialInput(serializers.Serializer):
+    course = TenantField(Course)
+    topic = TenantField(Topic, required=False, allow_null=True)
+    kind = serializers.ChoiceField(Material.Kind.choices)
+    title = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    url = serializers.URLField(max_length=1000, required=False, allow_blank=True, default="")
+    file_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    size = serializers.IntegerField(min_value=1, required=False)
+    duration_seconds = serializers.IntegerField(min_value=0, max_value=86400, default=0)
+
+    def validate(self, data):
+        if data["kind"] == Material.Kind.LINK:
+            if not data["url"].startswith(("http://", "https://")):
+                raise serializers.ValidationError({"url": ["Enter a web address."]})
+            data["title"] = data["title"] or data["url"][:200]
+        elif not (data["file_name"] and data.get("size")):
+            raise serializers.ValidationError({"file_name": ["Choose a file."]})
+        return data
+
+
+class MaterialEdit(serializers.ModelSerializer):
+    related_video = TenantField(Material, required=False, allow_null=True)
+
+    class Meta:
+        model = Material
+        fields = ["title", "description", "is_required", "related_video"]
+
+
+class WatchInput(serializers.Serializer):
+    """What a student watched since the last report, as [from, to] seconds."""
+
+    ranges = serializers.ListField(
+        child=serializers.ListField(
+            child=serializers.FloatField(min_value=0, max_value=86400), min_length=2, max_length=2
+        ),
+        max_length=50,
+    )
+    position = serializers.FloatField(min_value=0, max_value=86400)
+    duration = serializers.FloatField(min_value=1, max_value=86400)
+
+
+class StudentPlanSerializer(IdMixin, serializers.ModelSerializer):
+    course = TenantField(Course)
+    type_label = serializers.CharField(source="get_type_display", read_only=True)
+
+    class Meta:
+        model = StudentPlan
+        fields = ["id", "course", "name", "type", "type_label", "price", "grace_days", "is_active"]
+
+    def validate(self, data):
+        if self.instance:
+            data.pop("course", None)
+        kind = data.get("type", getattr(self.instance, "type", None))
+        price = data.get("price", getattr(self.instance, "price", 0))
+        if kind == StudentPlan.Type.FREE:
+            data["price"] = 0
+        elif not price:
+            raise serializers.ValidationError({"price": ["Enter a price, or make the plan free."]})
+        return data
+
+
+# --- enrolments ------------------------------------------------------------------
+class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
+    student = serializers.CharField(source="student.user.full_name")
+    student_id = serializers.UUIDField(source="student.public_id")
+    student_email = serializers.CharField(source="student.user.email")
+    course = serializers.CharField(source="course.title")
+    course_id = serializers.UUIDField(source="course.public_id")
+    plan = serializers.CharField(source="plan.name")
+    plan_price = serializers.DecimalField(source="plan.price", max_digits=12, decimal_places=2)
+    recurring = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Enrollment
+        fields = [
+            "id", "student", "student_id", "student_email", "course", "course_id", "plan",
+            "plan_price", "recurring", "status", "has_access", "starts_at", "access_expires_at",
+            "subscription_valid_until", "created_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+    def get_recurring(self, obj) -> bool:
+        return obj.plan.months is not None
+
+
+class EnrollmentLogSerializer(IdMixin, serializers.ModelSerializer):
+    by = serializers.CharField(source="by_user.full_name", default="")
+
+    class Meta:
+        model = EnrollmentLog
+        fields = ["id", "action", "reason", "old_value", "new_value", "by", "created_at"]
+        read_only_fields = fields
+
+
+class PaymentInput(serializers.Serializer):
+    method = serializers.ChoiceField(Payment.Method.choices, required=False, allow_blank=True)
+    reference = serializers.CharField(max_length=120, required=False, allow_blank=True)
+    reason = serializers.CharField(max_length=300, required=False, allow_blank=True)
+
+
+class EnrollInput(PaymentInput):
+    student = TenantField(Membership)
+    course = TenantField(Course)
+    plan = TenantField(StudentPlan)
+
+
+class ReasonInput(serializers.Serializer):
+    reason = serializers.CharField(max_length=300)
+
+
+class ExtendInput(ReasonInput):
+    days = serializers.IntegerField(min_value=1, max_value=3650)
+
+
+class PaymentSerializer(IdMixin, serializers.ModelSerializer):
+    student = serializers.CharField(source="enrollment.student.user.full_name")
+    course = serializers.CharField(source="enrollment.course.title")
+    enrollment_id = serializers.UUIDField(source="enrollment.public_id")
+    method_label = serializers.CharField(source="get_method_display")
+    recorded_by = serializers.CharField(source="recorded_by.full_name", default="")
+
+    class Meta:
+        model = Payment
+        fields = [
+            "id", "student", "course", "enrollment_id", "amount", "currency", "method_label",
+            "reference", "paid_at", "recorded_by",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+class MyPaymentSerializer(PaymentSerializer):
+    """A student's own payment, without the names of staff."""
+
+    student = enrollment_id = recorded_by = None
+
+    class Meta(PaymentSerializer.Meta):
+        fields = ["id", "course", "amount", "currency", "method_label", "reference", "paid_at"]
+        read_only_fields = fields
+
+
+class ProgressSerializer(IdMixin, serializers.ModelSerializer):
+    """One video or file a student opened."""
+
+    title = serializers.CharField(source="material.title")
+    kind = serializers.CharField(source="material.kind")
+    topic = serializers.CharField(source="material.topic.title", default="")
+    topic_id = serializers.UUIDField(source="material.topic.public_id", default=None)
+    lesson = serializers.CharField(source="material.topic.lesson.title", default="")
+    subject = serializers.CharField(source="material.topic.lesson.subject.title", default="")
+
+    class Meta:
+        model = MaterialProgress
+        fields = [
+            "id", "title", "kind", "topic", "topic_id", "lesson", "subject", "percent", "position",
+            "watched_seconds", "flagged", "last_seen_at", "completed_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
+class StudentProgressSerializer(IdMixin, serializers.ModelSerializer):
+    """One row of the trainer's progress table; `id` is the enrolment."""
+
+    student = serializers.CharField(source="student.user.full_name")
+    student_email = serializers.CharField(source="student.user.email")
+    done = serializers.IntegerField()
+    last_active = serializers.DateTimeField()
+
+    class Meta:
+        model = Enrollment
+        fields = ["id", "student", "student_email", "done", "last_active", "access_expires_at"]
+        read_only_fields = fields

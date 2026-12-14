@@ -1,0 +1,2 @@
+{% extends "account/base.html" %}
+{% block content %}<form method="post" class="grid gap-5" novalidate>{% csrf_token %}<div><h1>Forgot password</h1><p class="mt-1 text-ink-2">Enter your email and we will send a reset link.</p></div>{% for field in form %}{% include "adminpanel/components/field.html" %}{% endfor %}<button class="btn btn-primary btn-wide">Send reset link</button><a class="link text-center" href="{% url 'adminpanel:login' %}">Back to sign in</a></form>{% endblock %}

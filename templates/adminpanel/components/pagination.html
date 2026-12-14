@@ -1,0 +1,10 @@
+<nav class="pager" aria-label="Pages">
+  <p>{% if page_obj.paginator.count %}Showing {{ page_obj.start_index }}–{{ page_obj.end_index }} of {{ page_obj.paginator.count }}{% else %}0 results{% endif %}</p>
+  {% if page_obj.has_other_pages %}
+  <div class="flex gap-1">
+    {% if page_obj.has_previous %}<a class="page" rel="prev" href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}"{% if filter_form %} hx-get="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}" hx-target="#results" hx-push-url="true"{% endif %}>Previous</a>{% endif %}
+    {% for n in page_range %}{% if n == page_obj.number %}<span class="page page-on" aria-current="page">{{ n }}</span>{% elif n == page_obj.paginator.ELLIPSIS %}<span class="page-gap">…</span>{% else %}<a class="page" href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ n }}"{% if filter_form %} hx-get="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ n }}" hx-target="#results" hx-push-url="true"{% endif %}>{{ n }}</a>{% endif %}{% endfor %}
+    {% if page_obj.has_next %}<a class="page" rel="next" href="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}"{% if filter_form %} hx-get="?{% if page_query %}{{ page_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}" hx-target="#results" hx-push-url="true"{% endif %}>Next</a>{% endif %}
+  </div>
+  {% endif %}
+</nav>

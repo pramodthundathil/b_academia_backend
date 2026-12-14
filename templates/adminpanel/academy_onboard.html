@@ -1,0 +1,18 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block title %}Add academy{% endblock %}
+{% block content %}
+<a class="crumb" href="{% url 'adminpanel:academies' %}">{% icon "back" "size-4" %}Academies</a>
+<header class="head"><h1>Add academy</h1></header>
+<form method="post" class="grid max-w-4xl gap-5" novalidate>
+  {% csrf_token %}
+  {% include "adminpanel/components/form_errors.html" %}
+  {% for heading, hint, fields in form.sections %}
+  <fieldset class="card grid gap-5 sm:grid-cols-2">
+    <div class="sm:col-span-2"><h2>{{ heading }}</h2><p class="help">{{ hint }}</p></div>
+    {% for field in fields %}{% include "adminpanel/components/field.html" %}{% endfor %}
+  </fieldset>
+  {% endfor %}
+  <div class="flex gap-2"><button class="btn btn-primary">Start trial and send invite</button><a class="btn btn-quiet" href="{% url 'adminpanel:academies' %}">Go back</a></div>
+</form>
+{% endblock %}

@@ -1,0 +1,4 @@
+{% load panel %}<nav aria-label="Quick" class="bottom">
+{% for key, label, glyph in items %}{% with "adminpanel:"|add:key as name %}<a href="{% url name %}" class="bottom-item{% if section == key %} bottom-on{% endif %}"{% if section == key %} aria-current="page"{% endif %}><span>{% icon glyph %}</span>{{ label }}</a>{% endwith %}
+{% endfor %}<button type="button" class="bottom-item" data-toggle-side aria-controls="side" aria-expanded="false"><span>{% icon "menu" %}</span>More</button>
+</nav>

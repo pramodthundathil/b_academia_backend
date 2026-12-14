@@ -1,0 +1,12 @@
+.env
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+staticfiles/
+media/
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+celerybeat-schedule*
+.coverage

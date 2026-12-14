@@ -1,0 +1,3 @@
+{% load panel %}<table class="table"><thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Joined</th></tr></thead><tbody>
+{% for m in object_list %}<tr><td><span class="who">{% avatar m.user.full_name %}<a class="link" href="{% url 'adminpanel:user' m.user.public_id %}">{{ m.user.full_name }}</a></span></td><td>{{ m.user.email }}</td><td>{{ m.role.name }}</td><td>{% badge m.status m.get_status_display %}</td><td>{{ m.joined_at|date:"j M Y"|default:"–" }}</td></tr>{% endfor %}
+</tbody></table>

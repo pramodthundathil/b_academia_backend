@@ -1,0 +1,3 @@
+{% load panel %}<table class="table"><thead><tr>{% sort_header "academy" "Academy" %}<th scope="col">Plan</th><th scope="col">Billing</th>{% sort_header "status" "Status" %}{% sort_header "trial" "Trial ends" %}{% sort_header "paid" "Paid until" %}</tr></thead><tbody>
+{% for s in object_list %}<tr><td><span class="who">{% avatar s.academy.name %}<a class="link" href="{% url 'adminpanel:academy' s.academy.public_id %}">{{ s.academy.name }}</a></span></td><td>{{ s.plan.name }}</td><td>{{ s.plan_price.label }}</td><td>{% badge s.status s.get_status_display %}</td><td>{{ s.trial_ends_at|date:"j M Y"|default:"–" }}</td><td>{{ s.current_period_end|date:"j M Y"|default:"–" }}</td></tr>{% endfor %}
+</tbody></table>

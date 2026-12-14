@@ -1,0 +1,16 @@
+{% extends "adminpanel/base.html" %}
+{% load panel static %}
+{% block title %}Accounting{% endblock %}
+{% block content %}
+<header class="head"><h1>Accounting</h1><div class="flex flex-wrap gap-2"><a class="btn btn-quiet" href="{% url 'adminpanel:accounts' %}">Accounts</a><a class="btn btn-quiet" href="{% url 'adminpanel:categories' %}">Categories</a><a class="btn btn-primary" href="{% url 'adminpanel:entry_new' %}">{% icon "plus" %}Add entry</a></div></header>
+<form method="get" class="filters filters-dates">{% for field in form %}<div><label class="label" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>{% endfor %}<button class="btn btn-quiet">Show</button></form>
+<section class="stage"><img src="{% static 'brand/bacademia-mark-white.svg' %}" alt="" class="stage-mark"><div><p class="text-white/80">Profit, {{ start|date:"j M Y" }} to {{ end|date:"j M Y" }}</p><p class="big">{{ profit|money }}</p></div>
+<dl class="flex flex-wrap gap-x-10 gap-y-4"><div><dt>Income without GST</dt><dd>{{ income|money }}</dd></div><div><dt>Expenses without GST</dt><dd>{{ expense|money }}</dd></div></dl></section>
+<div class="grid items-start gap-5 xl:grid-cols-2">
+  <section class="card"><div class="mb-4 flex items-center justify-between"><h2>GST</h2><a class="link" href="{% url 'adminpanel:gst' %}?date_from={{ start|date:'Y-m-d' }}&amp;date_to={{ end|date:'Y-m-d' }}">Open GST report</a></div>
+    <dl class="facts"><dt>Charged on bills and sales</dt><dd>{{ gst_collected|money }}</dd><dt>Paid on expenses</dt><dd>{{ gst_paid|money }}</dd><dt>Estimated GST to pay</dt><dd>{{ gst_due|money }}</dd></dl>
+    <p class="help mt-4">An estimate. Check it with your accountant before filing.</p></section>
+  <section class="card card-flush"><h2 class="card-title">Balances today</h2><table class="table"><tbody>{% for a in accounts %}<tr><th scope="row">{{ a.name }}</th><td class="num">{{ a.balance|money }}</td></tr>{% empty %}<tr><td>No accounts yet.</td></tr>{% endfor %}</tbody></table></section>
+  <section class="card card-flush xl:col-span-2"><h2 class="card-title">By category</h2>{% if categories %}<div class="overflow-x-auto"><table class="table"><thead><tr><th scope="col">Category</th><th scope="col">Type</th><th scope="col" class="num">Amount without GST</th></tr></thead><tbody>{% for c in categories %}<tr><td>{{ c.category__name }}</td><td>{% badge c.kind %}</td><td class="num">{{ c.value|money }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty-line">No income or expenses in these dates.</p>{% endif %}</section>
+</div>
+{% endblock %}

@@ -1,0 +1,11 @@
+<form method="post" action="{{ request.path }}" hx-post="{{ request.path }}" hx-target="#dialog-body" class="grid gap-4" novalidate>
+  {% csrf_token %}
+  <h2 class="text-xl">{{ title }}</h2>
+  {% if message %}<p class="text-ink-2">{{ message }}</p>{% endif %}
+  {% include "adminpanel/components/form_errors.html" %}
+  {% for field in form %}{% include "adminpanel/components/field.html" %}{% endfor %}
+  <div class="flex justify-end gap-2 pt-2">
+    <a href="{{ back_url }}" class="btn btn-quiet" data-close>Go back</a>
+    <button class="btn {% if danger %}btn-danger{% else %}btn-primary{% endif %}">{{ button }}</button>
+  </div>
+</form>

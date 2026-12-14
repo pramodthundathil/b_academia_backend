@@ -1,0 +1,1 @@
+<th scope="col"{% if direction == "asc" %} aria-sort="ascending"{% elif direction == "desc" %} aria-sort="descending"{% endif %}><a href="{{ url }}" hx-get="{{ url }}" hx-target="#results" hx-push-url="true" class="hover:text-violet-ink">{{ label }}{% if direction == "asc" %} ↑{% elif direction == "desc" %} ↓{% endif %}</a></th>

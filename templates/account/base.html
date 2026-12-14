@@ -1,0 +1,3 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en"><head>{% include "head.html" %}<title>{% block title %}B Academia{% endblock %}</title></head>
+<body class="solo"><img src="{% static 'brand/bacademia-logo-horizontal-light.svg' %}" alt="B Academia" class="h-9 w-auto"><main class="card w-full max-w-md sm:p-8">{% block content %}{% endblock %}</main><p class="text-xs text-ink-2">© {% now "Y" %} B Academia by ByteBoot</p></body></html>

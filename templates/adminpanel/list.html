@@ -1,0 +1,16 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block content %}
+<header class="head">
+  <h1>{{ title }}</h1>
+  <div class="flex flex-wrap gap-2">
+    {% if can_export %}<a class="btn btn-quiet" href="?{% if page_query %}{{ page_query }}&amp;{% endif %}export=csv" id="export">{% icon "download" %}Export CSV</a>{% endif %}
+    {% if primary_url %}<a class="btn btn-primary" href="{{ primary_url }}">{% icon "plus" %}{{ primary_label }}</a>{% endif %}
+  </div>
+</header>
+<form class="filters" method="get" role="search" hx-get="{{ request.path }}" hx-target="#results" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#id_q" hx-indicator="#loading" hx-sync="this:replace">
+  {% for field in filter_form %}<div><label class="label" for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>{% endfor %}
+  <a href="{{ request.path }}" class="btn btn-quiet self-end">Clear</a>
+</form>
+<div id="results" hx-indicator="#loading">{% include "adminpanel/_results.html" %}</div>
+{% endblock %}

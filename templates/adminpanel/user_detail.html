@@ -1,0 +1,13 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block title %}{{ person.full_name }}{% endblock %}
+{% block content %}
+<a class="crumb" href="{% url 'adminpanel:users' %}">{% icon "back" "size-4" %}Users</a>
+<header class="head"><div class="flex items-center gap-4">{% avatar person.full_name "size-14 text-lg" %}<div><h1 class="flex flex-wrap items-center gap-3">{{ person.full_name }} {% if person.is_active %}{% badge "active" %}{% else %}{% badge "suspended" "Locked" %}{% endif %}</h1><p class="mt-1 text-ink-2">{{ person.email }}</p></div></div>
+{% if person != user %}<div class="flex flex-wrap gap-2">{% if person.is_active %}<a class="btn btn-quiet" href="{% url 'adminpanel:user_reset' person.public_id %}" data-dialog>Force password reset</a><a class="btn btn-danger-quiet" href="{% url 'adminpanel:user_lock' person.public_id %}" data-dialog>Lock account</a>{% else %}<a class="btn btn-primary" href="{% url 'adminpanel:user_unlock' person.public_id %}" data-dialog>Unlock account</a>{% endif %}</div>{% endif %}</header>
+<div class="grid items-start gap-5 xl:grid-cols-2">
+  <section class="card"><h2 class="mb-4">Profile</h2><dl class="facts"><dt>Phone</dt><dd>{{ person.phone|default:"Not given" }}</dd><dt>Email verified</dt><dd>{{ person.email_verified|yesno:"Yes,No" }}</dd><dt>Super Admin</dt><dd>{{ person.is_platform_admin|yesno:"Yes,No" }}</dd><dt>Last sign-in</dt><dd>{{ person.last_login|date:"j M Y, H:i"|default:"Never" }}</dd><dt>Added</dt><dd>{{ person.created_at|date:"j M Y" }}</dd></dl></section>
+  <section class="card card-flush"><h2 class="card-title">Academies</h2>{% if person.all_memberships %}<table class="table"><thead><tr><th scope="col">Academy</th><th scope="col">Role</th><th scope="col">Status</th></tr></thead><tbody>{% for m in person.all_memberships %}<tr><td><a class="link" href="{% url 'adminpanel:academy' m.academy.public_id %}">{{ m.academy.name }}</a></td><td>{{ m.role.name }}</td><td>{% badge m.status m.get_status_display %}</td></tr>{% endfor %}</tbody></table>{% else %}<p class="empty-line">Not a member of any academy.</p>{% endif %}</section>
+  <section class="card card-flush xl:col-span-2"><h2 class="card-title">Sign-in history</h2>{% if object_list %}<table class="table"><thead><tr><th scope="col">When</th><th scope="col">IP address</th><th scope="col">Browser</th></tr></thead><tbody>{% for l in object_list %}<tr><td class="whitespace-nowrap">{{ l.created_at|date:"j M Y, H:i" }}</td><td>{{ l.ip|default:"–" }}</td><td>{{ l.user_agent|truncatechars:80 }}</td></tr>{% endfor %}</tbody></table>{% include "adminpanel/components/pagination.html" %}{% else %}<p class="empty-line">No sign-ins yet.</p>{% endif %}</section>
+</div>
+{% endblock %}

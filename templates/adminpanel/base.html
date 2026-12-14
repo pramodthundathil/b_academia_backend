@@ -1,0 +1,55 @@
+{% load static panel %}<!DOCTYPE html>
+<html lang="en">
+<head>
+{% include "head.html" %}
+<title>{% block title %}{{ title }}{% endblock %} · B Academia</title>
+<meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+<script src="{% static 'js/htmx.min.js' %}" defer></script>
+<script src="{% static 'js/panel.js' %}" defer></script>
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+<div id="loading" class="loading htmx-indicator" aria-hidden="true"></div>
+<div class="shell">
+  <aside class="side" id="side">
+    <div class="side-head">
+      <a href="{% url 'adminpanel:dashboard' %}"><img src="{% static 'brand/bacademia-logo-horizontal-light.svg' %}" alt="B Academia, home" class="h-8 w-auto"></a>
+      <button type="button" class="btn-icon lg:hidden" data-close-side aria-label="Close menu">{% icon "close" %}</button>
+    </div>
+    {% panel_nav section %}
+  </aside>
+  <div class="shade" data-close-side aria-hidden="true"></div>
+  <header class="top">
+    <div class="top-in">
+      <a href="{% url 'adminpanel:dashboard' %}" class="lg:hidden"><img src="{% static 'brand/favicon.svg' %}" alt="B Academia, home" class="size-9 rounded-lg"></a>
+      <div class="min-w-0 leading-tight max-lg:flex-1"><p class="truncate font-display font-semibold">B Academia</p><p class="text-xs text-ink-2">Super Admin</p></div>
+      <form action="{% url 'adminpanel:academies' %}" role="search" class="top-search">{% icon "search" "size-[18px]" %}<input type="search" name="q" aria-label="Find an academy" placeholder="Find an academy" class="input"></form>
+      <details class="menu">
+        <summary class="btn btn-primary max-sm:px-3">{% icon "plus" %}<span class="max-sm:sr-only">Add new</span></summary>
+        <div class="menu-box">
+          <a href="{% url 'adminpanel:academy_new' %}" class="menu-item">{% icon "building" %}Academy</a>
+          <a href="{% url 'adminpanel:entry_new' %}" class="menu-item">{% icon "wallet" %}Income or expense</a>
+          <a href="{% url 'adminpanel:plan_new' %}" class="menu-item">{% icon "layers" %}Plan</a>
+          <a href="{% url 'adminpanel:discount_new' %}" class="menu-item">{% icon "tag" %}Discount</a>
+          <a href="{% url 'adminpanel:announcement_new' %}" class="menu-item">{% icon "horn" %}Announcement</a>
+        </div>
+      </details>
+      <details class="menu">
+        <summary class="rounded-full" aria-label="Your account">{% avatar user.full_name "size-10" %}</summary>
+        <div class="menu-box">
+          <div class="menu-who"><p class="truncate font-medium">{{ user.full_name }}</p><p class="truncate text-xs text-ink-2">{{ user.email }}</p></div>
+          <form method="post" action="{% url 'adminpanel:logout' %}">{% csrf_token %}<button class="menu-item w-full">{% icon "out" %}Sign out</button></form>
+        </div>
+      </details>
+    </div>
+  </header>
+  <main id="main" class="main">
+    <div id="messages" aria-live="polite">{% for m in messages %}<div class="alert alert-{% if m.level_tag == 'error' %}bad{% else %}ok{% endif %}">{{ m }}</div>{% endfor %}</div>
+    {% block content %}{% endblock %}
+  </main>
+  {% include "adminpanel/components/footer.html" %}
+</div>
+{% bottom_bar section %}
+<dialog id="dialog" class="dialog"><div id="dialog-body"></div></dialog>
+</body>
+</html>

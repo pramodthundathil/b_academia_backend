@@ -1,0 +1,60 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block title %}{{ academy.name }}{% endblock %}
+{% block content %}
+<a class="crumb" href="{% url 'adminpanel:academies' %}">{% icon "back" "size-4" %}Academies</a>
+<header class="head">
+  <div class="flex items-center gap-4">{% avatar academy.name "size-14 text-lg" %}<div><h1 class="flex flex-wrap items-center gap-3">{{ academy.name }} {% badge academy.status academy.get_status_display %}</h1><p class="mt-1 text-ink-2">{{ academy.web_address }}</p></div></div>
+  <div class="flex flex-wrap gap-2">
+    <a class="btn btn-quiet" href="{% url 'adminpanel:academy_edit' academy.public_id %}">Edit</a>
+    {% if academy.status == "suspended" %}<a class="btn btn-primary" href="{% url 'adminpanel:academy_reactivate' academy.public_id %}" data-dialog>Reactivate</a>{% endif %}
+    {% if academy.status == "trial" or academy.status == "active" %}<a class="btn btn-danger-quiet" href="{% url 'adminpanel:academy_suspend' academy.public_id %}" data-dialog>Suspend</a>{% endif %}
+    {% if academy.status == "suspended" or academy.status == "active" %}<a class="btn btn-danger-quiet" href="{% url 'adminpanel:academy_cancel' academy.public_id %}" data-dialog>Cancel academy</a>{% endif %}
+  </div>
+</header>
+<nav class="tabs" aria-label="Academy sections">{% for key, label in tabs.items %}<a href="?tab={{ key }}"{% if key == tab %} class="tab-on" aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+{% if tab == "overview" %}
+<div class="grid items-start gap-5 xl:grid-cols-2">
+  <section class="card">
+    <div class="mb-4 flex items-center justify-between"><h2>Subscription</h2>{% badge sub.status sub.get_status_display %}</div>
+    <dl class="facts">
+      <dt>Plan</dt><dd>{{ sub.plan.name }}, {{ sub.plan_price.label|lower }}</dd>
+      <dt>Price</dt><dd>{{ bill.list_price|money }} {{ config.prices_include_gst|yesno:"including GST,plus GST" }}</dd>
+      {% if sub.discount %}<dt>Discount</dt><dd>{{ sub.discount }}{% if sub.discount_left == 0 %}, used up{% elif sub.discount_left %}, {{ sub.discount_left }} invoice{{ sub.discount_left|pluralize }} left{% endif %}</dd>{% endif %}
+      <dt>Next bill</dt><dd>{{ bill.gst.total|money }} <span class="font-normal text-ink-2">(GST {{ bill.gst.tax|money }})</span></dd>
+      {% if sub.is_paid_ahead %}<dt>Plan starts</dt><dd>{{ sub.trial_ends_at|date:"j M Y" }}, after the trial</dd>{% endif %}
+      {% if sub.current_period_end %}<dt>Paid until</dt><dd>{{ sub.current_period_end|date:"j M Y" }}</dd>{% else %}<dt>Trial ends</dt><dd>{{ sub.trial_ends_at|date:"j M Y" }}{% if sub.trial_days_left is not None %} ({{ sub.trial_days_left }} day{{ sub.trial_days_left|pluralize }} left){% endif %}</dd>{% endif %}
+      {% if open_invoice %}<dt>Open invoice</dt><dd><a class="link" href="{% url 'adminpanel:invoice' open_invoice.public_id %}">{{ open_invoice.number }}</a></dd>{% endif %}
+    </dl>
+    {% if academy.status != "cancelled" %}<div class="mt-5 flex flex-wrap gap-2">
+      {% if not sub.current_period_end %}<a class="btn btn-quiet" href="{% url 'adminpanel:academy_extend_trial' academy.public_id %}" data-dialog>Extend trial</a>{% endif %}
+      <a class="btn btn-quiet" href="{% url 'adminpanel:academy_change_plan' academy.public_id %}" data-dialog>Change plan</a>
+      <a class="btn btn-quiet" href="{% url 'adminpanel:academy_discount' academy.public_id %}" data-dialog>Set discount</a>
+      {% if not open_invoice %}<a class="btn btn-quiet" href="{% url 'adminpanel:academy_invoice' academy.public_id %}" data-dialog>Issue invoice</a>{% endif %}
+    </div>{% endif %}
+  </section>
+  <section class="card">
+    <h2 class="mb-4">Usage against plan</h2>
+    <div class="grid gap-4">{% for row in usage %}<div>
+      <div class="mb-1 flex justify-between"><span>{{ row.label }}</span><span class="tabular-nums text-ink-2">{{ row.used }} of {{ row.limit }}</span></div>
+      <progress class="meter meter-{{ row.state }}" max="100" value="{{ row.bar }}" aria-label="{{ row.label }}">{{ row.percent }}%</progress>
+    </div>{% endfor %}</div>
+  </section>
+  <section class="card">
+    <div class="mb-4 flex items-center justify-between"><h2>Academy Admin</h2>{% if owner_membership %}{% badge owner_membership.status owner_membership.get_status_display %}{% endif %}</div>
+    <dl class="facts"><dt>Name</dt><dd><a class="link" href="{% url 'adminpanel:user' academy.owner.public_id %}">{{ academy.owner.full_name }}</a></dd><dt>Email</dt><dd>{{ academy.owner.email }}</dd><dt>Phone</dt><dd>{{ academy.owner.phone|default:"Not given" }}</dd><dt>Last sign-in</dt><dd>{{ academy.owner.last_login|date:"j M Y, H:i"|default:"Never" }}</dd></dl>
+    <div class="mt-5">{% if owner_membership.status == "invited" %}<a class="btn btn-quiet" href="{% url 'adminpanel:academy_resend_invite' academy.public_id %}" data-dialog>Resend invite</a>{% else %}<a class="btn btn-quiet" href="{% url 'adminpanel:academy_reset_admin' academy.public_id %}" data-dialog>Send password reset</a>{% endif %}</div>
+  </section>
+  <section class="card">
+    <h2 class="mb-4">Details</h2>
+    <dl class="facts"><dt>GSTIN</dt><dd>{{ academy.gstin|default:"Not registered" }}</dd><dt>State</dt><dd>{{ academy.get_state_display|default:"Not given" }}</dd><dt>Country</dt><dd>{{ academy.country }}</dd><dt>Timezone</dt><dd>{{ academy.timezone }}</dd><dt>Currency</dt><dd>{{ academy.currency }}</dd><dt>Custom domain</dt><dd>{{ academy.custom_domain|default:"None" }}</dd><dt>Added</dt><dd>{{ academy.created_at|date:"j M Y" }}</dd></dl>
+  </section>
+</div>
+{% else %}
+<div class="card card-flush">
+  {% if object_list %}<div class="overflow-x-auto">{% if tab == "users" %}{% include "adminpanel/tables/members.html" %}{% elif tab == "invoices" %}{% include "adminpanel/tables/invoices.html" %}{% else %}{% include "adminpanel/tables/audit.html" %}{% endif %}</div>
+  {% else %}<div class="empty"><i class="tile">{% icon "inbox" %}</i><h2>Nothing here yet</h2><p>{% if tab == "invoices" %}Issue an invoice from the Overview tab.{% else %}New items will appear here.{% endif %}</p></div>{% endif %}
+  {% include "adminpanel/components/pagination.html" %}
+</div>
+{% endif %}
+{% endblock %}

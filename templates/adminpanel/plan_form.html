@@ -1,0 +1,20 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block content %}
+<a class="crumb" href="{{ parent_url }}">{% icon "back" "size-4" %}{{ parent_label }}</a>
+<header class="head"><h1>{{ title }}</h1></header>
+<form method="post" class="grid max-w-3xl gap-5" novalidate>
+  {% csrf_token %}
+  {% include "adminpanel/components/form_errors.html" %}
+  <div class="card grid gap-5 sm:grid-cols-2">{% for field in form %}{% include "adminpanel/components/field.html" %}{% endfor %}</div>
+  <fieldset class="card">
+    <h2>Prices</h2><p class="help mb-4">Offer any billing period: 1 for monthly, 3 for quarterly, 12 for yearly, or any other number. Untick Available to stop offering one.</p>
+    {{ prices.management_form }}
+    {% include "adminpanel/components/form_errors.html" with form=prices %}
+    <div id="price-rows" class="grid gap-4">{% for form in prices %}<div class="price-row">{% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}{% for field in form.visible_fields %}{% include "adminpanel/components/field.html" %}{% endfor %}{% for error in form.non_field_errors %}<p class="error">{{ error }}</p>{% endfor %}</div>{% endfor %}</div>
+    <template id="price-template"><div class="price-row">{% for field in prices.empty_form.visible_fields %}{% include "adminpanel/components/field.html" %}{% endfor %}</div></template>
+    <button type="button" class="btn btn-quiet mt-4" data-add-price>Add another price</button>
+  </fieldset>
+  <div class="flex gap-2"><button class="btn btn-primary">Save plan</button><a class="btn btn-quiet" href="{{ back_url }}">Go back</a></div>
+</form>
+{% endblock %}

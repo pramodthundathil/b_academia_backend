@@ -1,0 +1,27 @@
+{% load static panel %}<!DOCTYPE html>
+<html lang="en"><head>{% include "head.html" %}<title>Sign in · B Academia</title></head>
+<body class="login">
+<aside class="login-stage">
+  <img src="{% static 'brand/bacademia-logo-horizontal-light.svg' %}" alt="B Academia" class="relative h-10 w-auto self-start">
+  <p class="login-line">Every academy, in one place.</p>
+  <p class="relative mt-4 max-w-md text-base text-ink-2">Academies, plans, billing and accounts for the whole of B Academia.</p>
+  <svg viewBox="22 22 56 56" aria-hidden="true" class="login-mark"><path d="M22 32 32 22h4v56H22z" fill="#4a26d9"/><path d="M40 22h22a12 12 0 0 1 0 24H40z" fill="#ff7a93"/><path d="M40 50h24a14 14 0 0 1 0 28H40z" fill="#6c47ff"/></svg>
+  <div class="login-cards">
+    <p class="login-card"><i class="tile">{% icon "building" %}</i>Add academies and follow their trials</p>
+    <p class="login-card"><i class="tile">{% icon "bill" %}</i>Send GST invoices and record payments</p>
+    <p class="login-card"><i class="tile">{% icon "chart" %}</i>See income, expenses and tax</p>
+  </div>
+</aside>
+<div class="flex min-h-screen flex-col bg-white">
+  <div class="login-band"><img src="{% static 'brand/bacademia-logo-horizontal-light.svg' %}" alt="B Academia" class="relative z-10 h-8 w-auto"><svg viewBox="22 22 56 56" aria-hidden="true" class="login-band-mark"><path d="M22 32 32 22h4v56H22z" fill="#4a26d9"/><path d="M40 22h22a12 12 0 0 1 0 24H40z" fill="#ff7a93"/><path d="M40 50h24a14 14 0 0 1 0 28H40z" fill="#6c47ff"/></svg></div>
+  <main class="login-main"><form method="post" class="grid w-full max-w-sm gap-5" novalidate>{% csrf_token %}
+  <div><h1>Super Admin sign in</h1><p class="sub">For the B Academia team.</p></div>
+  {% include "adminpanel/components/form_errors.html" %}
+  {% for field in form %}{% include "adminpanel/components/field.html" %}{% endfor %}
+  <input type="hidden" name="next" value="{{ next }}">
+  <button class="btn btn-primary btn-wide">Sign in</button>
+  <a class="link text-center" href="{% url 'home_auth:password_reset' %}">Forgot password?</a>
+  </form></main>
+  <footer class="login-foot"><p>© {% now "Y" %} B Academia by ByteBoot</p></footer>
+</div>
+</body></html>

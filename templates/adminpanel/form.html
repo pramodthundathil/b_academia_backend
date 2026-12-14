@@ -1,0 +1,12 @@
+{% extends "adminpanel/base.html" %}
+{% load panel %}
+{% block content %}
+<a class="crumb" href="{{ parent_url }}">{% icon "back" "size-4" %}{{ parent_label }}</a>
+<header class="head"><h1>{{ title }}</h1></header>
+<form method="post" class="card grid max-w-3xl gap-5 sm:grid-cols-2" novalidate>
+  {% csrf_token %}
+  <div class="sm:col-span-2 empty:hidden">{% include "adminpanel/components/form_errors.html" %}</div>
+  {% for field in form %}<div{% if field.name == "body" or field.name == "subject" %} class="sm:col-span-2"{% endif %}>{% include "adminpanel/components/field.html" %}</div>{% endfor %}
+  <div class="flex gap-2 sm:col-span-2"><button class="btn btn-primary">{{ submit_label|default:"Save changes" }}</button><a class="btn btn-quiet" href="{{ back_url }}">Go back</a>{% if danger_url %}<a class="btn btn-danger-quiet ml-auto" href="{{ danger_url }}" data-dialog>{{ danger_label }}</a>{% endif %}</div>
+</form>
+{% endblock %}

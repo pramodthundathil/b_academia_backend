@@ -1,0 +1,4 @@
+{% load panel %}<nav aria-label="Main" class="nav-list">
+{% for heading, pages in groups %}{% if heading %}<p class="nav-head">{{ heading }}</p>{% endif %}
+{% for key, label, glyph in pages %}{% with "adminpanel:"|add:key as name %}<a href="{% url name %}" class="nav{% if section == key %} nav-on{% endif %}"{% if section == key %} aria-current="page"{% endif %}>{% icon glyph %}{{ label }}</a>{% endwith %}
+{% endfor %}{% endfor %}</nav>

@@ -1,0 +1,9 @@
+{% extends "adminpanel/base.html" %}
+{% block title %}System{% endblock %}
+{% block content %}
+<header class="head"><h1>System</h1></header>
+<div class="grid items-start gap-5 xl:grid-cols-2">
+  <section class="card card-flush"><h2 class="card-title">Health</h2><table class="table"><tbody>{% for name, ok, detail in checks %}<tr><th scope="row">{{ name }}</th><td>{{ detail }}</td><td class="num">{% if ok %}<span class="badge badge-ok">Working</span>{% elif ok is None %}<span class="badge badge-warn">Not set up</span>{% else %}<span class="badge badge-bad">Down</span>{% endif %}</td></tr>{% endfor %}</tbody></table></section>
+  <section class="card"><h2 class="mb-4">Settings</h2><dl class="facts">{% for name, value in config %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl><p class="help mt-4">Set through environment variables and the settings files.</p></section>
+</div>
+{% endblock %}

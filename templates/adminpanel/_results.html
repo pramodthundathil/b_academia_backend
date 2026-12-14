@@ -1,0 +1,5 @@
+{% load panel %}<div class="card card-flush">
+  {% if object_list %}<div class="overflow-x-auto">{% include table_template %}</div>
+  {% else %}<div class="empty"><i class="tile">{% icon "inbox" %}</i><h2>{% if is_filtered %}No matches{% else %}Nothing here yet{% endif %}</h2><p>{% if is_filtered %}Try a different search, or clear the filters.{% else %}New items will appear here.{% endif %}</p></div>{% endif %}
+  {% include "adminpanel/components/pagination.html" %}
+</div>
