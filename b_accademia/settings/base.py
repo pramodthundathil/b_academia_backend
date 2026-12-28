@@ -57,6 +57,7 @@ INSTALLED_APPS = [
     "exams",
     "certificates",
     "live",
+    "liveclass",
     "api",
     "adminpanel",
 ]

@@ -52,7 +52,7 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
             "sub": str(membership.public_id),
             "name": membership.user.full_name,
             "role": role,
-            "max": settings.LIVE_MAX_PARTICIPANTS,
+            "max": min(live_class.max_participants, settings.LIVE_MAX_PARTICIPANTS),
         },
         settings.LIVE_REALTIME_SECRET,
         algorithm="HS256",

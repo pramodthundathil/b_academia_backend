@@ -51,6 +51,11 @@ class LiveClass(TenantOwnedModel):
         on_delete=models.SET_NULL,
         related_name="live_classes",
     )
+    recording_enabled = models.BooleanField(default=True)
+    # People in the room, the teacher included. The server's own limit applies as well.
+    max_participants = models.PositiveSmallIntegerField(
+        default=101, validators=[MinValueValidator(2), MaxValueValidator(101)]
+    )
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
