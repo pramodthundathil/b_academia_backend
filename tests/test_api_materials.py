@@ -265,3 +265,14 @@ def test_queries_do_not_grow(api, student_api, topic, django_assert_num_queries)
     few = measure()
     add(22)
     assert measure() == few
+
+
+def test_my_courses_tell_archived_and_deleted_apart(student_api, api, topic):
+    course = f"/api/v1/courses/{topic[0].public_id}/"
+    mine = lambda: student_api.get("/api/v1/learn/courses/").json()["results"][0]  # noqa: E731
+    assert mine()["course_status"] == "published"
+    assert api.post(f"{course}archive/").status_code == 200
+    assert mine()["course_status"] == "archived"
+    assert api.delete(course).status_code == 204
+    row = mine()
+    assert row["course_status"] is None and row["course_id"] is None and row["course_deleted"]

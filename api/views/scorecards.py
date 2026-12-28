@@ -24,8 +24,8 @@ class ScoreCardRow(IdMixin, serializers.ModelSerializer):
 
     student = serializers.CharField(source="student.user.full_name")
     student_email = serializers.CharField(source="student.user.email")
-    course = serializers.CharField(source="course.title")
-    course_id = serializers.UUIDField(source="course.public_id")
+    course = serializers.SerializerMethodField()
+    course_id = serializers.SerializerMethodField()
     done = serializers.IntegerField()
     has_certificate = serializers.BooleanField()
 
@@ -36,6 +36,12 @@ class ScoreCardRow(IdMixin, serializers.ModelSerializer):
             "has_certificate",
         ]  # fmt: skip
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        return obj.course.title if obj.course else obj.course_title
+
+    def get_course_id(self, obj):
+        return str(obj.course.public_id) if obj.course else None
 
 
 class CertificateSerializer(IdMixin, serializers.ModelSerializer):
@@ -48,21 +54,41 @@ class CertificateSerializer(IdMixin, serializers.ModelSerializer):
 
 
 def _rows(enrollments) -> list[dict]:
-    totals = required_counts([e.course_id for e in enrollments])
+    totals = required_counts([e.course_id for e in enrollments if e.course_id is not None])
     rows = []
     for e in enrollments:
-        total = totals.get(e.course_id, 0)
-        rows.append({**ScoreCardRow(e).data, "total": total, "percent": percent(e.done, total)})
+        if e.course_id is None and e.scorecard_snapshot:
+            snap = e.scorecard_snapshot
+            rows.append(
+                {
+                    **ScoreCardRow(e).data,
+                    "done": snap.get("done", e.done),
+                    "total": snap.get("total", 0),
+                    "percent": snap.get("percent", 0),
+                }
+            )
+        else:
+            total = totals.get(e.course_id, 0)
+            rows.append({**ScoreCardRow(e).data, "total": total, "percent": percent(e.done, total)})
     return rows
 
 
 def _card(enrollment) -> Response:
     held = selectors.certificate_of(enrollment)
+    marks = (
+        enrollment.scorecard_snapshot
+        if enrollment.course is None and enrollment.scorecard_snapshot
+        else marks_of(enrollment)
+    )
     return Response(
         {
             **_rows([enrollment])[0],
-            **marks_of(enrollment),
-            "certificate_enabled": enrollment.course.certificate_enabled,
+            "exams": marks.get("exams", []),
+            "assignments": marks.get("assignments", []),
+            "totals": marks.get("totals", {}),
+            "certificate_enabled": enrollment.course.certificate_enabled
+            if enrollment.course
+            else bool(held),
             "certificate": {"number": held.number, "issued_at": held.issued_at} if held else None,
         }
     )

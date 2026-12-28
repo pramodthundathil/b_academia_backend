@@ -58,6 +58,10 @@ class MemberSerializer(IdMixin, serializers.ModelSerializer):
         ]  # fmt: skip
         read_only_fields = fields
 
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
 
 class PersonInput(serializers.Serializer):
     full_name = serializers.CharField(max_length=150)
@@ -86,6 +90,10 @@ class RoleSerializer(IdMixin, serializers.ModelSerializer):
         model = Role
         fields = ["id", "name", "base_type", "is_system", "permissions", "people"]
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
 
 
 class RoleInput(serializers.Serializer):
@@ -142,7 +150,8 @@ class AcademySerializer(IdMixin, serializers.ModelSerializer):
 class BrandingSerializer(serializers.ModelSerializer):
     class Meta:
         model = AcademyBranding
-        fields = ["primary_color", "secondary_color", "support_email", "support_phone"]
+        fields = ["logo", "primary_color", "secondary_color", "support_email", "support_phone"]
+        read_only_fields = ["logo"]
 
 
 class PaymentProofInput(serializers.Serializer):
@@ -162,6 +171,10 @@ class InvoiceSerializer(IdMixin, serializers.ModelSerializer):
             "gst_rate", "issued_at", "due_at", "paid_at", "period_start", "period_end",
         ]  # fmt: skip
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
 
 
 # --- courses -------------------------------------------------------------------
@@ -241,6 +254,10 @@ class MaterialSerializer(IdMixin, serializers.ModelSerializer):
             "created_at",
         ]  # fmt: skip
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
 
     def get_view(self, obj) -> str:
         return files.viewer(obj.file_name)
@@ -343,15 +360,21 @@ class SubjectAccessSerializer(IdMixin, serializers.ModelSerializer):
         ]  # fmt: skip
         read_only_fields = fields
 
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
 
 class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
     student = serializers.CharField(source="student.user.full_name")
     student_id = serializers.UUIDField(source="student.public_id")
     student_email = serializers.CharField(source="student.user.email")
-    course = serializers.CharField(source="course.title")
-    course_id = serializers.UUIDField(source="course.public_id")
-    plan = serializers.CharField(source="plan.name")
-    plan_price = serializers.DecimalField(source="plan.price", max_digits=12, decimal_places=2)
+    course = serializers.SerializerMethodField()
+    course_id = serializers.SerializerMethodField()
+    course_deleted = serializers.SerializerMethodField()
+    course_status = serializers.SerializerMethodField()
+    plan = serializers.SerializerMethodField()
+    plan_price = serializers.SerializerMethodField()
     currency = serializers.CharField(source="academy.currency")
     recurring = serializers.SerializerMethodField()
     subject_accesses = SubjectAccessSerializer(many=True, read_only=True)
@@ -359,15 +382,37 @@ class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = Enrollment
         fields = [
-            "id", "student", "student_id", "student_email", "course", "course_id", "plan",
-            "plan_price", "currency", "recurring", "status", "access_scope", "payment_status",
-            "has_access", "starts_at", "access_expires_at", "subscription_valid_until",
-            "subject_accesses", "created_at",
+            "id", "student", "student_id", "student_email", "course", "course_id", "course_deleted",
+            "course_status", "plan", "plan_price", "currency", "recurring", "status",
+            "access_scope", "payment_status", "has_access", "starts_at", "access_expires_at",
+            "subscription_valid_until", "subject_accesses", "created_at",
         ]  # fmt: skip
         read_only_fields = fields
 
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
+    def get_course(self, obj) -> str:
+        return obj.course.title if obj.course else obj.course_title
+
+    def get_course_id(self, obj):
+        return str(obj.course.public_id) if obj.course else None
+
+    def get_course_deleted(self, obj) -> bool:
+        return obj.course is None
+
+    def get_course_status(self, obj) -> str | None:
+        return obj.course.status if obj.course else None
+
+    def get_plan(self, obj) -> str:
+        return obj.plan.name if obj.plan else obj.plan_name
+
+    def get_plan_price(self, obj):
+        return obj.plan.price if obj.plan else None
+
     def get_recurring(self, obj) -> bool:
-        return obj.plan.months is not None
+        return obj.plan.months is not None if obj.plan else False
 
 
 class EnrollmentLogSerializer(IdMixin, serializers.ModelSerializer):
@@ -377,6 +422,10 @@ class EnrollmentLogSerializer(IdMixin, serializers.ModelSerializer):
         model = EnrollmentLog
         fields = ["id", "action", "reason", "old_value", "new_value", "by", "created_at"]
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
 
 
 class PaymentInput(serializers.Serializer):
@@ -434,7 +483,7 @@ class ExtendInput(ReasonInput):
 
 class PaymentSerializer(IdMixin, serializers.ModelSerializer):
     student = serializers.CharField(source="enrollment.student.user.full_name")
-    course = serializers.CharField(source="enrollment.course.title")
+    course = serializers.SerializerMethodField()
     subject = serializers.CharField(source="subject_access.subject.title", default="")
     subject_id = serializers.UUIDField(source="subject_access.subject.public_id", default=None)
     enrollment_id = serializers.UUIDField(source="enrollment.public_id")
@@ -449,6 +498,10 @@ class PaymentSerializer(IdMixin, serializers.ModelSerializer):
         ]  # fmt: skip
         read_only_fields = fields
 
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
 
 class MyPaymentSerializer(PaymentSerializer):
     """A student's own payment, without the names of staff."""
@@ -458,6 +511,10 @@ class MyPaymentSerializer(PaymentSerializer):
     class Meta(PaymentSerializer.Meta):
         fields = ["id", "course", "amount", "currency", "method_label", "reference", "paid_at"]
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
 
 
 class ProgressSerializer(IdMixin, serializers.ModelSerializer):
@@ -478,6 +535,10 @@ class ProgressSerializer(IdMixin, serializers.ModelSerializer):
         ]  # fmt: skip
         read_only_fields = fields
 
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
 
 class StudentProgressSerializer(IdMixin, serializers.ModelSerializer):
     """One row of the trainer's progress table; `id` is the enrolment."""
@@ -491,3 +552,7 @@ class StudentProgressSerializer(IdMixin, serializers.ModelSerializer):
         model = Enrollment
         fields = ["id", "student", "student_email", "done", "last_active", "access_expires_at"]
         read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title

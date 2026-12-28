@@ -69,9 +69,22 @@ class Enrollment(TenantOwnedModel):
         "rbac.Membership", on_delete=models.PROTECT, related_name="enrollments"
     )
     course = models.ForeignKey(
-        "courses.Course", on_delete=models.PROTECT, related_name="enrollments"
+        "courses.Course",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="enrollments",
     )
-    plan = models.ForeignKey(StudentPlan, on_delete=models.PROTECT, related_name="enrollments")
+    course_title = models.CharField(max_length=150, blank=True)
+    plan = models.ForeignKey(
+        StudentPlan,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="enrollments",
+    )
+    plan_name = models.CharField(max_length=80, blank=True)
+    scorecard_snapshot = models.JSONField(null=True, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
     access_scope = models.CharField(
         max_length=10, choices=AccessScope.choices, default=AccessScope.COURSE
@@ -114,7 +127,8 @@ class Enrollment(TenantOwnedModel):
             return False
         if self.subscription_valid_until is None:
             return True
-        return now <= self.subscription_valid_until + timedelta(days=self.plan.grace_days)
+        grace_days = self.plan.grace_days if self.plan else 0
+        return now <= self.subscription_valid_until + timedelta(days=grace_days)
 
 
 class SubjectAccess(TenantOwnedModel):
@@ -168,7 +182,8 @@ class SubjectAccess(TenantOwnedModel):
             return False
         if self.subscription_valid_until is None:
             return True
-        return now <= self.subscription_valid_until + timedelta(days=self.plan.grace_days)
+        grace_days = self.plan.grace_days if self.plan else 0
+        return now <= self.subscription_valid_until + timedelta(days=grace_days)
 
 
 class EnrollmentLog(TenantOwnedModel):

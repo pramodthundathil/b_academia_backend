@@ -60,6 +60,7 @@ urlpatterns = [
     path("dashboard/", academy.DashboardView.as_view()),
     path("academy/", academy.AcademyView.as_view()),
     path("academy/branding/", academy.BrandingView.as_view()),
+    path("academy/branding/logo/", academy.BrandingLogoView.as_view()),
     path("academy/subscription/", academy.SubscriptionView.as_view()),
     path("webhooks/razorpay/", webhooks.razorpay_webhook),
     path("webhooks/razorpay/<uuid:academy_id>/", webhooks.academy_razorpay_webhook),

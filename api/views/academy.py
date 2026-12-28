@@ -1,5 +1,12 @@
+from pathlib import Path
+from uuid import uuid4
+
+from django.conf import settings
+from django.core.files.storage import default_storage
 from django.db import transaction
+from rest_framework import exceptions
 from rest_framework.decorators import action
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -60,6 +67,70 @@ class BrandingView(APIView):
             after=audit.snapshot(branding, fields),
         )
         return Response(s.data)
+
+
+_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+_MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+
+def _delete_stored_logo(logo_url: str) -> None:
+    if not logo_url or not logo_url.startswith(settings.MEDIA_URL):
+        return
+    rel_path = logo_url[len(settings.MEDIA_URL) :].lstrip("/")
+    if rel_path and default_storage.exists(rel_path):
+        default_storage.delete(rel_path)
+
+
+class BrandingLogoView(APIView):
+    required = {"post": "academy.branding_manage", "delete": "academy.branding_manage"}
+    parser_classes = [MultiPartParser]
+
+    @transaction.atomic
+    def post(self, request):
+        upload = request.FILES.get("file") or request.FILES.get("logo")
+        if upload is None:
+            raise exceptions.ValidationError({"file": ["Choose an image file to upload."]})
+        ext = Path(upload.name).suffix.lower()
+        if ext not in _LOGO_EXTENSIONS:
+            raise exceptions.ValidationError({"file": ["Upload a PNG, JPG, WEBP, or SVG image."]})
+        if upload.size > _MAX_LOGO_BYTES:
+            raise exceptions.ValidationError({"file": ["Logo must be 2 MB or smaller."]})
+
+        branding = request.academy.branding
+        before = {"logo": branding.logo}
+        _delete_stored_logo(branding.logo)
+        saved_path = default_storage.save(
+            f"academies/{request.academy.public_id}/logo-{uuid4().hex[:8]}{ext}",
+            upload,
+        )
+        branding.logo = default_storage.url(saved_path)
+        branding.save(update_fields=["logo", "updated_at"])
+        audit.record(
+            "academy.branding_updated",
+            request.academy,
+            actor=request.user,
+            academy=request.academy,
+            before=before,
+            after={"logo": branding.logo},
+        )
+        return Response(BrandingSerializer(branding).data)
+
+    @transaction.atomic
+    def delete(self, request):
+        branding = request.academy.branding
+        before = {"logo": branding.logo}
+        _delete_stored_logo(branding.logo)
+        branding.logo = ""
+        branding.save(update_fields=["logo", "updated_at"])
+        audit.record(
+            "academy.branding_updated",
+            request.academy,
+            actor=request.user,
+            academy=request.academy,
+            before=before,
+            after={"logo": ""},
+        )
+        return Response(BrandingSerializer(branding).data)
 
 
 class SubscriptionView(APIView):

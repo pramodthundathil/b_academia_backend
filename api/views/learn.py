@@ -43,13 +43,13 @@ class MyCoursesView(APIView):
         )
         pages = DefaultPagination()
         page = pages.paginate_queryset(progress.with_progress(mine), request, view=self)
-        course_ids = [e.course_id for e in page]
+        course_ids = [e.course_id for e in page if e.course_id is not None]
         totals = progress.required_counts(course_ids)
         subject_totals = progress.required_counts_by_subject(course_ids)
         rows = [
             {
                 **EnrollmentSerializer(e).data,
-                "description": e.course.description,
+                "description": e.course.description if e.course else "",
                 "percent": progress.percent(
                     e.done, progress.required_total(e, totals, subject_totals)
                 ),

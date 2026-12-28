@@ -150,8 +150,13 @@ def test_other_academy_sees_nothing(make_academy, api_for, enrolled, student, pa
         assert not EnrollmentLog.objects.exists() and not Payment.objects.exists()
 
 
-def test_course_with_students_cannot_be_deleted(api, enrolled, paid_course):
-    assert api.delete(f"/api/v1/courses/{paid_course.public_id}/").status_code == 409
+def test_course_with_students_can_be_deleted_and_preserves_enrollment(api, enrolled, paid_course):
+    assert api.delete(f"/api/v1/courses/{paid_course.public_id}/").status_code == 204
+    res = api.get(f"/api/v1/enrollments/{enrolled}/")
+    assert res.status_code == 200
+    assert res.data["course"] == "Piano"
+    assert res.data["course_id"] is None
+    assert res.data["course_deleted"] is True
 
 
 def test_bad_filter_values_do_not_crash(api):

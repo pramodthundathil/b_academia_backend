@@ -52,8 +52,37 @@ def update_course(course: Course, *, actor, **data) -> Course:
 
 @transaction.atomic
 def delete_course(course: Course, *, actor) -> None:
-    if course.enrollments.model.objects.filter(course=course).exists():
-        raise BusinessError("Students have enrolled in this course. Archive it instead.")
+    from api.views.exams import marks_of
+    from enrollments.models import Enrollment
+    from progress.selectors import percent, required_counts, with_progress
+
+    # Snapshot course/plan names and scorecard on enrollments so students & academy retain history
+    enrollments = list(with_progress(Enrollment.objects.filter(course=course).select_related("plan")))
+    totals = required_counts([course.id])
+    total = totals.get(course.id, 0)
+    for enrollment in enrollments:
+        enrollment.course_title = enrollment.course_title or course.title
+        if enrollment.plan and not enrollment.plan_name:
+            enrollment.plan_name = enrollment.plan.name
+        enrollment.scorecard_snapshot = {
+            **marks_of(enrollment),
+            "done": enrollment.done,
+            "total": total,
+            "percent": percent(enrollment.done, total),
+        }
+        enrollment.course = None
+        enrollment.plan = None
+        enrollment.save(
+            update_fields=[
+                "course_title",
+                "plan_name",
+                "scorecard_snapshot",
+                "course",
+                "plan",
+                "updated_at",
+            ]
+        )
+
     audit.record("course.deleted", course, actor=actor, academy=course.academy)
     course.delete()
 
