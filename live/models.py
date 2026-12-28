@@ -14,6 +14,10 @@ class LiveClass(TenantOwnedModel):
         ENDED = "ended", "Ended"
         CANCELLED = "cancelled", "Cancelled"
 
+    class Engine(models.TextChoices):
+        JITSI = "jitsi", "Jitsi Meet"
+        NATIVE = "native", "Academia"
+
     course = models.ForeignKey(
         "courses.Course", on_delete=models.CASCADE, related_name="live_classes"
     )
@@ -40,6 +44,7 @@ class LiveClass(TenantOwnedModel):
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
+    engine = models.CharField(max_length=10, choices=Engine.choices, default=Engine.JITSI)
     room_name = models.CharField(max_length=120, unique=True)
     jitsi_domain = models.CharField(max_length=120, blank=True, default="")
     meeting_url = models.URLField(max_length=1000, blank=True)

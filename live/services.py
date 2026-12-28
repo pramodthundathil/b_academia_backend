@@ -13,9 +13,9 @@ from common.exceptions import BusinessError
 from courses import services as course_services
 from courses.models import Course, Lesson, Material, Topic
 from enrollments.models import Enrollment
-from live import selectors
+from live import native, selectors
 from live.models import LiveAttendance, LiveClass
-from live.tasks import format_when, send_live_class_emails
+from live.tasks import close_native_room, format_when, send_live_class_emails
 from notifications.models import Notification
 from notifications.services import notify_members
 from tenants.models import UsageCounter
@@ -113,11 +113,15 @@ def schedule_live_class(
     scheduled_at,
     duration_minutes: int = 60,
     meeting_url: str = "",
+    engine: str = LiveClass.Engine.JITSI,
 ) -> LiveClass:
+    is_native = engine == LiveClass.Engine.NATIVE
+    if is_native and not native.enabled():
+        raise BusinessError("Academia live rooms are not set up on this server.")
     lesson, topic = _resolve_lesson_topic(course, lesson, topic)
-    domain = settings.JITSI_DOMAIN
+    domain = "" if is_native else settings.JITSI_DOMAIN
     room = _room_name(course.academy)
-    url = meeting_url.strip() or f"https://{domain}/{room}"
+    url = "" if is_native else meeting_url.strip() or f"https://{domain}/{room}"
     live_class = LiveClass.objects.create(
         academy=course.academy,
         course=course,
@@ -129,6 +133,7 @@ def schedule_live_class(
         duration_minutes=duration_minutes,
         host=actor,
         created_by=actor,
+        engine=engine,
         room_name=room,
         jitsi_domain=domain,
         meeting_url=url,
@@ -252,6 +257,10 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
         academy=lc.academy,
         after={"duration_minutes": minutes},
     )
+    if lc.engine == LiveClass.Engine.NATIVE:
+        transaction.on_commit(
+            lambda room=str(lc.public_id): run_in_background(close_native_room, room)
+        )
     return lc
 
 
@@ -277,6 +286,12 @@ def _require_student_access(live_class: LiveClass, enrollment: Enrollment) -> No
     if not allowed:
         code = "payment_required" if "Payment" in reason else "lesson_locked"
         raise PermissionDenied(reason, code)
+
+
+def enter_native_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
+    """Entering is not attendance: only a real connection to the room will count."""
+    _require_student_access(live_class, enrollment)
+    return native.room_access(live_class, enrollment.student, role=native.STUDENT)
 
 
 @transaction.atomic
@@ -310,6 +325,8 @@ def heartbeat_live_class(live_class: LiveClass, enrollment: Enrollment) -> LiveA
     _require_student_access(live_class, enrollment)
     if live_class.status != LiveClass.Status.LIVE:
         raise BusinessError("This live class is not live now.")
+    if live_class.engine == LiveClass.Engine.NATIVE:
+        raise BusinessError("Attendance in this room is not reported by the browser.")
     now = timezone.now()
     row = (
         LiveAttendance.objects.select_for_update()

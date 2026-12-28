@@ -233,6 +233,14 @@ JITSI_DOMAIN = os.environ.get("JITSI_DOMAIN", "meet.jit.si").strip().rstrip("/")
 JITSI_APP_ID = os.environ.get("JITSI_APP_ID", "").strip()
 JITSI_APP_SECRET = os.environ.get("JITSI_APP_SECRET", "").strip()
 
+# --- Live classes (Academia's own rooms, `realtime/`) -----------------------
+# Shared with the realtime service (RT_SECRET there). Empty turns Academia rooms off.
+LIVE_REALTIME_SECRET = os.environ.get("LIVE_REALTIME_SECRET", "").strip()
+if LIVE_REALTIME_SECRET and len(LIVE_REALTIME_SECRET) < 32:
+    raise ImproperlyConfigured("LIVE_REALTIME_SECRET must have at least 32 characters")
+LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080").rstrip("/")
+LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "101"))
+
 # --- Email ----------------------------------------------------------------
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))

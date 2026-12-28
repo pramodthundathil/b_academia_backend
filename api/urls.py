@@ -64,6 +64,7 @@ urlpatterns = [
     path("academy/subscription/", academy.SubscriptionView.as_view()),
     path("webhooks/razorpay/", webhooks.razorpay_webhook),
     path("webhooks/razorpay/<uuid:academy_id>/", webhooks.academy_razorpay_webhook),
+    path("internal/live/recheck/", webhooks.live_recheck),
     path("certificate-design/", certificates.DesignView.as_view()),
     path("permissions/", people.PermissionCatalogView.as_view()),
     path("files/<str:token>/", materials.file),

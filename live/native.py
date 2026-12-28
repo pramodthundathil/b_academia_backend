@@ -1,0 +1,135 @@
+"""Our own live rooms: tickets to enter them, and the signed calls to and from `realtime/`.
+
+Django alone decides who may enter. The realtime service trusts nothing the browser says.
+"""
+
+import hashlib
+import hmac
+import json
+import time
+import urllib.request
+import uuid
+
+import jwt
+from django.conf import settings
+
+from common.context import tenant_context
+from common.exceptions import BusinessError
+from courses.selectors import courses_for
+from live import selectors
+from live.models import LiveClass
+from rbac.models import Membership
+from rbac.selectors import role_permissions
+
+HOST, STUDENT = "host", "student"
+TICKET_AUDIENCE = "live-room"
+TICKET_SECONDS = 60
+CLOCK_SKEW = 60
+
+
+def enabled() -> bool:
+    return bool(settings.LIVE_REALTIME_SECRET)
+
+
+def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> dict:
+    """What a browser needs to enter the room. The caller has already checked access."""
+    if not enabled():
+        raise BusinessError("Academia live rooms are not set up on this server.")
+    if live_class.status != LiveClass.Status.LIVE:
+        raise BusinessError(
+            "This live class has not started yet."
+            if live_class.status == LiveClass.Status.SCHEDULED
+            else "This live class has ended."
+        )
+    now = int(time.time())
+    ticket = jwt.encode(
+        {
+            "aud": TICKET_AUDIENCE,
+            "iat": now,
+            "exp": now + TICKET_SECONDS,
+            "jti": uuid.uuid4().hex,
+            "room": str(live_class.public_id),
+            "sub": str(membership.public_id),
+            "name": membership.user.full_name,
+            "role": role,
+            "max": settings.LIVE_MAX_PARTICIPANTS,
+        },
+        settings.LIVE_REALTIME_SECRET,
+        algorithm="HS256",
+    )
+    return {"ws_path": "/rt/ws", "ticket": ticket, "ice_servers": []}
+
+
+def sign(method: str, path: str, body: bytes, timestamp: str) -> str:
+    """Covers the method and path, so a signature is good for one call only."""
+    message = b"\n".join([method.encode(), path.encode(), timestamp.encode(), body])
+    return hmac.new(settings.LIVE_REALTIME_SECRET.encode(), message, hashlib.sha256).hexdigest()
+
+
+def signature_ok(request) -> bool:
+    timestamp = request.headers.get("X-Live-Timestamp", "")
+    if not (enabled() and timestamp.isascii() and timestamp.isdigit() and len(timestamp) < 12):
+        return False
+    if abs(time.time() - int(timestamp)) > CLOCK_SKEW:
+        return False
+    given = request.headers.get("X-Live-Signature", "").encode()
+    expected = sign(request.method, request.path, request.body, timestamp).encode()
+    return hmac.compare_digest(expected, given)
+
+
+def close_room(room: str) -> None:
+    """Tell the realtime service to close a room now. Raises when it cannot be reached."""
+    path, body, timestamp = f"/internal/rooms/{room}/close", b"{}", str(int(time.time()))
+    request = urllib.request.Request(
+        settings.LIVE_REALTIME_URL + path,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Live-Timestamp": timestamp,
+            "X-Live-Signature": sign("POST", path, body, timestamp),
+        },
+    )
+    with urllib.request.urlopen(request, timeout=5):  # noqa: S310 - address from settings
+        pass
+
+
+def recheck(room: str, members: list[dict]) -> dict:
+    """Is the room still open, and who in it has lost access since they came in?"""
+    live_class = (
+        LiveClass.objects.all_tenants()
+        .select_related("academy", "course", "lesson__subject", "topic")
+        .filter(public_id=room, engine=LiveClass.Engine.NATIVE, status=LiveClass.Status.LIVE)
+        .first()
+    )
+    if live_class is None or live_class.academy.status == "cancelled":
+        return {"open": False, "remove": []}
+    with tenant_context(live_class.academy_id):
+        allowed = {HOST: set(), STUDENT: set()}
+        if any(m["role"] == STUDENT for m in members):
+            allowed[STUDENT] = {
+                str(e.student.public_id) for e in selectors.eligible_enrollments(live_class)
+            }
+        hosts = [m["id"] for m in members if m["role"] == HOST]
+        for membership in Membership.objects.filter(
+            public_id__in=hosts, status=Membership.Status.ACTIVE, user__is_active=True
+        ).select_related("role"):
+            if (
+                "live.host" in role_permissions(membership.role)
+                and courses_for(membership).filter(pk=live_class.course_id).exists()
+            ):
+                allowed[HOST].add(str(membership.public_id))
+    return {"open": True, "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]]}
+
+
+def parse_recheck(raw: bytes) -> tuple[str, list[dict]]:
+    """Raises ValueError when the message is not what the realtime service sends."""
+    try:
+        data = json.loads(raw)
+        room = str(uuid.UUID(data["room"]))
+        members = [{"id": str(uuid.UUID(m["id"])), "role": m["role"]} for m in data["members"]]
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise ValueError("bad message") from error
+    if len(members) > 1000 or any(m["role"] not in (HOST, STUDENT) for m in members):
+        raise ValueError("bad message")
+    return room, members

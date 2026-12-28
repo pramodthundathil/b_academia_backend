@@ -1,10 +1,11 @@
 import json
 
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from enrollments import payments as student_payments
+from live import native
 from tenants import payments, razorpay
 from tenants.models import Academy
 
@@ -36,3 +37,15 @@ def academy_razorpay_webhook(request, academy_id):
     if event.get("event") in ("payment.captured", "order.paid"):
         student_payments.settle_from_webhook(academy, event["payload"]["payment"]["entity"])
     return HttpResponse(status=200)
+
+
+@csrf_exempt  # proved by the signature our own realtime service adds
+@require_POST
+def live_recheck(request):
+    if not native.signature_ok(request):
+        return HttpResponse(status=403)
+    try:
+        room, members = native.parse_recheck(request.body)
+    except ValueError:
+        return HttpResponse(status=400)
+    return JsonResponse(native.recheck(room, members))

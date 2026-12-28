@@ -75,6 +75,19 @@ def send_live_class_emails(live_class_id: int, user_ids: list[int], event: str) 
         send_email.delay(user.email, subject, heading, body, button, url)
 
 
+@shared_task(
+    autoretry_for=(OSError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 3},
+    ignore_result=True,
+)
+def close_native_room(room: str) -> None:
+    """Close it at once. If this fails, the room closes itself at its next access check."""
+    from live import native
+
+    native.close_room(room)
+
+
 @shared_task
 def process_live_class_reminders() -> int:
     """Periodic task: send 10-minute-before reminders for upcoming live classes."""

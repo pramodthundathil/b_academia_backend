@@ -253,7 +253,9 @@ def _jitsi_jwt(live_class: LiveClass, user, *, is_moderator: bool) -> str:
     return f"{signing_input}.{_b64url(sig)}"
 
 
-def jitsi_config(live_class: LiveClass, user, *, is_moderator: bool) -> dict:
+def jitsi_config(live_class: LiveClass, user, *, is_moderator: bool) -> dict | None:
+    if live_class.engine != LiveClass.Engine.JITSI:
+        return None
     domain = live_class.jitsi_domain or settings.JITSI_DOMAIN
     return {
         "domain": domain,

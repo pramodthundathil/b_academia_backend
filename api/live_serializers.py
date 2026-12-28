@@ -18,6 +18,9 @@ class LiveClassInput(serializers.Serializer):
     meeting_url = serializers.URLField(
         max_length=1000, required=False, allow_blank=True, default=""
     )
+    engine = serializers.ChoiceField(
+        choices=LiveClass.Engine.choices, default=LiveClass.Engine.JITSI
+    )
 
     def validate(self, data):
         topic = data.get("topic")
@@ -91,6 +94,7 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
+            "engine",
             "room_name",
             "jitsi_domain",
             "meeting_url",
@@ -148,6 +152,7 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
+            "engine",
             "started_at",
             "ended_at",
             "can_attend",
