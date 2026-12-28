@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import jwt
 import pytest
+from django.core.management import CommandError, call_command
 from django.utils import timezone
 
 from live import native
@@ -176,3 +177,15 @@ def test_ending_the_class_closes_the_room(
     with django_capture_on_commit_callbacks(execute=True):
         assert trainer.post(f"/api/v1/live-classes/{lc['id']}/end/").status_code == 200
     assert closed == [lc["id"]]
+
+
+def test_demo_command_is_for_development_only(plan, settings, capsys):
+    with pytest.raises(CommandError):
+        call_command("live_demo")
+    settings.DEBUG = True
+    call_command("live_demo")
+    call_command("live_demo")
+    first, second = (json.loads(line) for line in capsys.readouterr().out.splitlines())
+    assert first["password"] != second["password"]
+    assert first["trainer_page"] != second["trainer_page"]
+    assert LiveClass.objects.all_tenants().filter(engine="native").count() == 2

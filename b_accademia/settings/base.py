@@ -239,7 +239,8 @@ LIVE_REALTIME_SECRET = os.environ.get("LIVE_REALTIME_SECRET", "").strip()
 if LIVE_REALTIME_SECRET and len(LIVE_REALTIME_SECRET) < 32:
     raise ImproperlyConfigured("LIVE_REALTIME_SECRET must have at least 32 characters")
 LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080").rstrip("/")
-LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "101"))
+# Browsers connect straight to each other until the media server exists, so rooms stay small.
+LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "6"))
 
 # --- Email ----------------------------------------------------------------
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
