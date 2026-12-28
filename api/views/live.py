@@ -5,11 +5,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.live_serializers import (
+    ClassRecordingSerializer,
     LiveClassEdit,
     LiveClassInput,
     LiveClassSerializer,
     LiveRecordingInput,
     MyLiveClassSerializer,
+    ParticipantSerializer,
 )
 from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
@@ -24,6 +26,8 @@ from enrollments.selectors import accessible_subject_ids
 from live import native, selectors, services
 from live.models import LiveAttendance, LiveClass
 from live.tasks import live_class_url
+from liveclass import selectors as room_selectors
+from liveclass import services as room_services
 from progress.selectors import course_tree, lessons_by_id
 
 
@@ -32,6 +36,7 @@ class LiveClassViewSet(TenantViewSet):
         "list": "live.view",
         "retrieve": "live.view",
         "create": "live.schedule",
+        "update": "live.update",
         "partial_update": "live.update",
         "destroy": "live.cancel",
         "start": "live.host",
@@ -39,6 +44,10 @@ class LiveClassViewSet(TenantViewSet):
         "cancel": "live.cancel",
         "join": "live.host",
         "attendance": "live.attendance_view",
+        "participants": "live.attendance_view",
+        "remove": "live.host",
+        "let_back": "live.host",
+        "recordings": "live.view",
         "recording": "live.host",
     }
     search = ["title", "lesson__title", "topic__title", "course__title"]
@@ -72,16 +81,30 @@ class LiveClassViewSet(TenantViewSet):
         lc = self.get_queryset().get(pk=lc.pk)
         return Response(self._out(lc).data, status=201)
 
-    def partial_update(self, request, public_id):
+    def update(self, request, public_id):
         lc = self.get_object()
-        data = self.valid(LiveClassEdit, partial=True)
+        data = self.valid(LiveClassInput)
+        if data.pop("course") != lc.course:
+            raise BusinessError("A live class cannot move to another course.")
+        return self._save(lc, {"topic": None, **data})
+
+    def partial_update(self, request, public_id):
+        return self._save(self.get_object(), self.valid(LiveClassEdit, partial=True))
+
+    def _save(self, lc, data):
+        request = self.request
         lc = services.update_live_class(lc, actor=request.user, **data)
         lc = self.get_queryset().get(pk=lc.pk)
         return Response(self._out(lc).data)
 
     def destroy(self, request, public_id):
         lc = self.get_object()
-        if lc.status == LiveClass.Status.LIVE or lc.attendances.exists() or lc.recording_id:
+        if (
+            lc.status == LiveClass.Status.LIVE
+            or lc.recording_id
+            or lc.attendances.exists()
+            or lc.participants.exists()
+        ):
             raise BusinessError("This live class has activity or a recording. Cancel it instead.")
         lc.delete()
         return Response(status=204)
@@ -115,6 +138,39 @@ class LiveClassViewSet(TenantViewSet):
         rows = selectors.attendance_report(lc)
         return Response({"results": rows, "count": len(rows)})
 
+    def _class(self):
+        """For lists inside a class: ?search= is about the list, not about the class."""
+        return get_object_or_404(self.get_queryset(), public_id=self.kwargs["public_id"])
+
+    @action(detail=True, methods=["get"])
+    def participants(self, request, public_id):
+        rows = room_selectors.participants(self._class())
+        if role := request.query_params.get("role"):
+            rows = rows.filter(role=role)
+        if text := request.query_params.get("search", "").strip()[:100]:
+            rows = rows.filter(membership__user__full_name__icontains=text)
+        return self.paginated(rows, ParticipantSerializer)
+
+    @action(
+        detail=True, methods=["post"], url_path="participants/(?P<member_id>[0-9a-f-]{36})/remove"
+    )
+    def remove(self, request, public_id, member_id):
+        row = room_services.remove_student(self.get_object(), member_id, actor=request.user)
+        return Response(ParticipantSerializer(row).data)
+
+    @action(
+        detail=True, methods=["post"], url_path="participants/(?P<member_id>[0-9a-f-]{36})/let-back"
+    )
+    def let_back(self, request, public_id, member_id):
+        row = room_services.let_back(self.get_object(), member_id, actor=request.user)
+        return Response(ParticipantSerializer(row).data)
+
+    @action(detail=True, methods=["get"])
+    def recordings(self, request, public_id):
+        """Made by the server. The teacher's own upload is `recording` on the class."""
+        rows = room_selectors.recordings(self._class())
+        return self.paginated(rows, ClassRecordingSerializer)
+
     @action(detail=True, methods=["post"])
     def recording(self, request, public_id):
         lc = self.get_object()
@@ -144,6 +200,7 @@ def _student_context(request, enrollments: list[Enrollment], live_classes: list[
         "enrollments": {e.course_id: e for e in enrollments},
         "lessons_by_course": lessons_by_course,
         "attendances": att_map,
+        "removed": room_selectors.removed_from(request.membership, live_classes),
     }
 
 

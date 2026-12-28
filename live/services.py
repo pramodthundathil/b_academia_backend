@@ -15,6 +15,7 @@ from enrollments.models import Enrollment
 from live import native, selectors
 from live.models import LiveAttendance, LiveClass
 from live.tasks import close_native_room, format_when, send_live_class_emails
+from liveclass.selectors import removed_from
 from notifications.models import Notification
 from notifications.services import notify_members
 from tenants.models import UsageCounter
@@ -113,6 +114,8 @@ def schedule_live_class(
     description: str = "",
     scheduled_at,
     duration_minutes: int = 60,
+    max_participants: int = 101,
+    recording_enabled: bool = True,
 ) -> LiveClass:
     lesson, topic = _resolve_lesson_topic(course, lesson, topic)
     live_class = LiveClass.objects.create(
@@ -124,6 +127,8 @@ def schedule_live_class(
         description=description,
         scheduled_at=scheduled_at,
         duration_minutes=duration_minutes,
+        max_participants=max_participants,
+        recording_enabled=recording_enabled,
         host=actor,
         created_by=actor,
         room_name=_room_name(course.academy),
@@ -278,6 +283,8 @@ def _require_student_access(live_class: LiveClass, enrollment: Enrollment) -> No
 def enter_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
     """Entering is not attendance: only being connected to the room counts."""
     _require_student_access(live_class, enrollment)
+    if removed_from(enrollment.student, [live_class]):
+        raise PermissionDenied("The teacher removed you from this class.", "removed_from_class")
     return native.room_access(live_class, enrollment.student, role=native.STUDENT)
 
 

@@ -88,6 +88,26 @@ def close_native_room(room: str) -> None:
     native.close_room(room)
 
 
+@shared_task(
+    autoretry_for=(OSError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 3},
+    ignore_result=True,
+)
+def remove_from_native_room(room: str, member: str) -> None:
+    """Put them out at once, unless the teacher has let them back in the meantime. If this fails,
+    they are out at the room's next access check."""
+    from live import native
+    from liveclass.models import LiveClassParticipant
+
+    if (
+        LiveClassParticipant.objects.all_tenants()
+        .filter(live_class__public_id=room, membership__public_id=member, removed_at__isnull=False)
+        .exists()
+    ):
+        native.remove_member(room, member)
+
+
 @shared_task
 def process_live_class_reminders() -> int:
     """Periodic task: send 10-minute-before reminders for upcoming live classes."""

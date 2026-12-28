@@ -31,6 +31,11 @@ def enabled() -> bool:
     return bool(settings.LIVE_REALTIME_SECRET)
 
 
+def room_limit(live_class: LiveClass) -> int:
+    """People in the room at once: what the class allows, within what this server allows."""
+    return min(live_class.max_participants, settings.LIVE_MAX_PARTICIPANTS)
+
+
 def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> dict:
     """What a browser needs to enter the room. The caller has already checked access."""
     if not enabled():
@@ -52,7 +57,7 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
             "sub": str(membership.public_id),
             "name": membership.user.full_name,
             "role": role,
-            "max": min(live_class.max_participants, settings.LIVE_MAX_PARTICIPANTS),
+            "max": room_limit(live_class),
         },
         settings.LIVE_REALTIME_SECRET,
         algorithm="HS256",
@@ -78,8 +83,16 @@ def signature_ok(request) -> bool:
 
 
 def close_room(room: str) -> None:
-    """Tell the realtime service to close a room now. Raises when it cannot be reached."""
-    path, body, timestamp = f"/internal/rooms/{room}/close", b"{}", str(int(time.time()))
+    _tell_service(f"/internal/rooms/{room}/close", {})
+
+
+def remove_member(room: str, member: str) -> None:
+    _tell_service(f"/internal/rooms/{room}/remove", {"member": member})
+
+
+def _tell_service(path: str, data: dict) -> None:
+    """A signed call to the realtime service. Raises OSError when it does not work."""
+    body, timestamp = json.dumps(data).encode(), str(int(time.time()))
     request = urllib.request.Request(
         settings.LIVE_REALTIME_URL + path,
         data=body,
@@ -105,12 +118,15 @@ def recheck(room: str, members: list[dict]) -> dict:
     if live_class is None or live_class.academy.status == "cancelled":
         return {"open": False, "remove": []}
     from live import services  # it imports this module
+    from liveclass.services import register
 
     with tenant_context(live_class.academy_id):
         allowed = {HOST: set(), STUDENT: set()}
+        eligible, roles = {}, {}
         if any(m["role"] == STUDENT for m in members):
-            allowed[STUDENT] = {
-                str(e.student.public_id) for e in selectors.eligible_enrollments(live_class)
+            eligible = {
+                str(e.student.public_id): e.student_id
+                for e in selectors.eligible_enrollments(live_class)
             }
         hosts = [m["id"] for m in members if m["role"] == HOST]
         for membership in Membership.objects.filter(
@@ -121,8 +137,11 @@ def recheck(room: str, members: list[dict]) -> dict:
                 and courses_for(membership).filter(pk=live_class.course_id).exists()
             ):
                 allowed[HOST].add(str(membership.public_id))
-        here = {m["id"] for m in members if m["role"] == STUDENT}
-        services.record_presence(live_class, here & allowed[STUDENT])
+                roles[membership.pk] = HOST
+        here = {m["id"] for m in members if m["role"] == STUDENT} & eligible.keys()
+        removed = register(live_class, {eligible[i]: STUDENT for i in here} | roles)
+        allowed[STUDENT] = {i for i in here if eligible[i] not in removed}
+        services.record_presence(live_class, allowed[STUDENT])
     return {"open": True, "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]]}
 
 

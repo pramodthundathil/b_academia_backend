@@ -2,8 +2,9 @@ from rest_framework import serializers
 
 from api.serializers import IdMixin, MaterialSerializer, RichTextField, TenantField
 from courses.models import Course, Lesson, Topic
-from live import selectors
+from live import native, selectors
 from live.models import LiveAttendance, LiveClass
+from liveclass.models import ClassRecording, LiveClassParticipant
 from notifications.models import Notification
 
 
@@ -15,6 +16,8 @@ class LiveClassInput(serializers.Serializer):
     description = RichTextField()
     scheduled_at = serializers.DateTimeField()
     duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=60)
+    max_participants = serializers.IntegerField(min_value=2, max_value=101, default=101)
+    recording_enabled = serializers.BooleanField(default=True)
 
     def validate(self, data):
         topic = data.get("topic")
@@ -47,6 +50,8 @@ class LiveClassEdit(serializers.Serializer):
     description = RichTextField()
     scheduled_at = serializers.DateTimeField(required=False)
     duration_minutes = serializers.IntegerField(min_value=1, max_value=600, required=False)
+    max_participants = serializers.IntegerField(min_value=2, max_value=101, required=False)
+    recording_enabled = serializers.BooleanField(required=False)
 
 
 class LiveRecordingInput(serializers.Serializer):
@@ -67,6 +72,7 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
     topic_title = serializers.CharField(source="topic.title", default="", read_only=True)
     host_name = serializers.CharField(source="host.full_name", default="", read_only=True)
     attended_count = serializers.IntegerField(read_only=True, default=0)
+    room_limit = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
 
     class Meta:
@@ -87,6 +93,9 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
+            "max_participants",
+            "room_limit",
+            "recording_enabled",
             "room_name",
             "started_at",
             "ended_at",
@@ -97,10 +106,38 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_room_limit(self, obj) -> int:
+        return native.room_limit(obj)
+
     def get_recording(self, obj):
         if not obj.recording or not obj.recording.ready:
             return None
         return MaterialSerializer(obj.recording, context=self.context).data
+
+
+class ParticipantSerializer(IdMixin, serializers.ModelSerializer):
+    member = serializers.UUIDField(source="membership.public_id", read_only=True)
+    name = serializers.CharField(source="membership.user.full_name", read_only=True)
+    first_seen_at = serializers.DateTimeField(source="created_at", read_only=True)
+    removed_by = serializers.CharField(source="removed_by.full_name", default="", read_only=True)
+
+    class Meta:
+        model = LiveClassParticipant
+        fields = ["id", "member", "name", "role", "first_seen_at", "removed_at", "removed_by"]
+        read_only_fields = fields
+
+
+class ClassRecordingSerializer(IdMixin, serializers.ModelSerializer):
+    started_by = serializers.CharField(source="started_by.full_name", default="", read_only=True)
+    material = serializers.UUIDField(source="material.public_id", default=None, read_only=True)
+
+    class Meta:
+        model = ClassRecording
+        fields = [
+            "id", "status", "started_by", "started_at", "stopped_at", "completed_at",
+            "duration_seconds", "file_size", "error", "material",
+        ]  # fmt: skip
+        read_only_fields = fields
 
 
 class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
@@ -171,7 +208,11 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
         return self._access(obj)[1]
 
     def get_can_join(self, obj) -> bool:
-        return self._access(obj)[0] and obj.status == LiveClass.Status.LIVE
+        return (
+            self._access(obj)[0]
+            and obj.status == LiveClass.Status.LIVE
+            and obj.pk not in self.context["removed"]
+        )
 
     def get_room_name(self, obj) -> str:
         return obj.room_name if self._access(obj)[0] else ""
