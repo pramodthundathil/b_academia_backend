@@ -1,12 +1,12 @@
 from collections import defaultdict
 
-from django.db.models import Count
+from django.db.models import Count, Q
 
 from courses.models import Course, Lesson, Material
 from courses.selectors import courses_for
 from enrollments.models import Enrollment
 from enrollments.selectors import accessible_subject_ids, has_subject_access
-from live.models import LiveAttendance, LiveClass
+from live.models import LiveClass
 from progress.models import LessonUnlock, MaterialProgress
 from progress.selectors import REQUIRED, course_tree, lessons_by_id
 
@@ -27,7 +27,10 @@ def live_classes_for(membership):
             "created_by",
             "recording",
         )
-        .annotate(attended_count=Count("attendances", distinct=True))
+        .annotate(
+            attended_count=Count("attendances"),
+            present_count=Count("attendances", filter=Q(attendances__status="present")),
+        )
         # Must be explicit: Django drops Meta.ordering from a query with a Count.
         .order_by(NEWEST_FIRST)
     )
@@ -170,46 +173,3 @@ def eligible_enrollments(live_class: LiveClass) -> list[Enrollment]:
         if not locked:
             eligible.append(e)
     return eligible
-
-
-def attendance_report(live_class: LiveClass) -> list[dict]:
-    """Attendance rows for a live class: attendees plus absent eligible students."""
-    rows = list(
-        LiveAttendance.objects.filter(live_class=live_class)
-        .select_related("enrollment__student__user")
-        .order_by("-joined_at", "enrollment__student__user__full_name")
-    )
-    by_enrollment = {r.enrollment_id: r for r in rows}
-    report = [
-        {
-            "id": str(r.public_id),
-            "enrollment_id": str(r.enrollment.public_id),
-            "student_id": str(r.enrollment.student.public_id),
-            "student": r.enrollment.student.user.full_name,
-            "student_email": r.enrollment.student.user.email,
-            "status": r.status,
-            "joined_at": r.joined_at,
-            "left_at": r.left_at,
-            "duration_seconds": r.duration_seconds,
-        }
-        for r in rows
-    ]
-    if live_class.status in (LiveClass.Status.LIVE, LiveClass.Status.ENDED):
-        absent_status = "absent" if live_class.status == LiveClass.Status.ENDED else "not_joined"
-        for e in eligible_enrollments(live_class):
-            if e.pk in by_enrollment:
-                continue
-            report.append(
-                {
-                    "id": "",
-                    "enrollment_id": str(e.public_id),
-                    "student_id": str(e.student.public_id),
-                    "student": e.student.user.full_name,
-                    "student_email": e.student.user.email,
-                    "status": absent_status,
-                    "joined_at": None,
-                    "left_at": None,
-                    "duration_seconds": 0,
-                }
-            )
-    return report

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from django.core import mail
@@ -10,7 +11,8 @@ from courses.models import Material
 from enrollments.models import StudentPlan
 from enrollments.services import enroll
 from live import native
-from live.models import LiveAttendance, LiveClass
+from live.models import LiveClass
+from liveclass.attendance import Stay
 from notifications.models import Notification
 from progress.models import MaterialProgress
 from progress.services import unlock_lesson
@@ -208,7 +210,13 @@ def test_subject_scoped_student_cannot_join_unpaid_subject_live_class(
 
 
 def test_recording_attendance_and_usage_saved_on_live_class_end(
-    trainer, world, make_student, academy, tenant, settings, django_capture_on_commit_callbacks
+    trainer,
+    world,
+    make_student,
+    academy,
+    tenant,
+    monkeypatch,
+    django_capture_on_commit_callbacks,
 ):
     s1 = make_student()
     s2 = make_student()  # eligible (Lesson 1) but will not join -> absent
@@ -230,14 +238,20 @@ def test_recording_attendance_and_usage_saved_on_live_class_end(
 
     # The realtime service reports that student 1 is in the room
     assert s1.post(f"/api/v1/learn/live-classes/{lc['id']}/join/").status_code == 200
-    here = [{"id": str(s1.member.public_id), "role": "student"}]
+    now = timezone.now()
+    stay = {"id": str(uuid4()), "joined_at": now, "seen_at": now + timedelta(seconds=60)}
+    here = [
+        {
+            "id": str(s1.member.public_id),
+            "role": "student",
+            "stay": Stay(**stay, member=str(s1.member.public_id), seconds=60),
+        }
+    ]
     assert native.recheck(lc["id"], here) == {"open": True, "remove": []}
 
-    # Simulate 60s elapsed so student 1 is marked present
-    with tenant(academy):
-        att = LiveAttendance.objects.get(live_class__public_id=lc["id"], enrollment=s1.enrollment)
-        att.duration_seconds = 60
-        att.save(update_fields=["duration_seconds"])
+    # Student 1 was there for the whole class of one minute
+    LiveClass.objects.all_tenants().update(started_at=now)
+    monkeypatch.setattr(timezone, "now", lambda: now + timedelta(seconds=60))
 
     # Trainer uploads/saves recording for the live class
     rec_init = trainer.post(

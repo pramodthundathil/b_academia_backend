@@ -13,8 +13,9 @@ from courses import services as course_services
 from courses.models import Course, Lesson, Material, Topic
 from enrollments.models import Enrollment
 from live import native, selectors
-from live.models import LiveAttendance, LiveClass
+from live.models import LiveClass
 from live.tasks import close_native_room, format_when, send_live_class_emails
+from liveclass.attendance import close_class
 from liveclass.selectors import removed_from
 from notifications.models import Notification
 from notifications.services import notify_members
@@ -22,9 +23,6 @@ from tenants.models import UsageCounter
 from tenants.services import check_limit
 
 REMINDER_LEAD = timedelta(minutes=10)
-# The realtime service reports every 30 seconds who is in a room. A longer silence, such as an
-# outage, counts for this much at most.
-PRESENCE_CAP_SECONDS = 120
 
 
 def _room_name(academy) -> str:
@@ -195,20 +193,6 @@ def start_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     return lc
 
 
-def _attendance_status(live_class: LiveClass, duration_seconds: int) -> str:
-    actual = (
-        int((live_class.ended_at - live_class.started_at).total_seconds())
-        if live_class.ended_at and live_class.started_at
-        else live_class.duration_minutes * 60
-    )
-    threshold = min(max(30, actual // 2), max(30, live_class.duration_minutes * 30))
-    return (
-        LiveAttendance.Status.PRESENT
-        if duration_seconds >= threshold
-        else LiveAttendance.Status.LEFT_EARLY
-    )
-
-
 @transaction.atomic
 def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     lc = (
@@ -225,17 +209,7 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     lc.ended_at = now
     lc.save(update_fields=["status", "ended_at", "updated_at"])
 
-    open_rows = list(LiveAttendance.objects.select_for_update().filter(live_class=lc))
-    for row in open_rows:
-        if row.left_at is None:
-            delta = max(0, int((now - row.last_seen_at).total_seconds()))
-            row.duration_seconds += min(delta, PRESENCE_CAP_SECONDS)
-            row.left_at = now
-            row.last_seen_at = now
-        row.status = _attendance_status(lc, row.duration_seconds)
-        row.save(
-            update_fields=["duration_seconds", "left_at", "last_seen_at", "status", "updated_at"]
-        )
+    close_class(lc)
 
     minutes = max(1, round((now - (lc.started_at or now)).total_seconds() / 60))
     period = now.strftime("%Y-%m")
@@ -291,44 +265,6 @@ def enter_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
     """Entering is not attendance: only being connected to the room counts."""
     check_student(live_class, enrollment)
     return native.room_access(live_class, enrollment.student, role=native.STUDENT)
-
-
-@transaction.atomic
-def record_presence(live_class: LiveClass, student_ids: set[str]) -> None:
-    """Attendance, from the realtime service's list of who is connected, never from a browser."""
-    # The class first, as ending it does, so the two cannot overlap.
-    lc = LiveClass.objects.select_for_update().get(pk=live_class.pk)
-    if lc.status != LiveClass.Status.LIVE:
-        return
-    now = timezone.now()
-    here = set(
-        Enrollment.objects.filter(
-            course_id=lc.course_id, student__public_id__in=student_ids
-        ).values_list("pk", flat=True)
-    )
-    rows = list(LiveAttendance.objects.select_for_update().filter(live_class=lc))
-    for row in rows:
-        if row.enrollment_id in here:
-            if row.left_at is None:
-                gap = max(0, round((now - row.last_seen_at).total_seconds()))
-                row.duration_seconds += min(gap, PRESENCE_CAP_SECONDS)
-            row.status, row.last_seen_at, row.left_at = LiveAttendance.Status.JOINED, now, None
-        elif row.left_at is None:
-            row.status, row.left_at = LiveAttendance.Status.PRESENT, row.last_seen_at
-        row.updated_at = now
-    LiveAttendance.objects.bulk_update(
-        rows, ["status", "last_seen_at", "left_at", "duration_seconds", "updated_at"]
-    )
-    LiveAttendance.objects.bulk_create(
-        LiveAttendance(
-            academy_id=lc.academy_id,
-            live_class=lc,
-            enrollment_id=pk,
-            joined_at=now,
-            last_seen_at=now,
-        )
-        for pk in here - {row.enrollment_id for row in rows}
-    )
 
 
 @transaction.atomic

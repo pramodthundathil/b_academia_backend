@@ -20,7 +20,7 @@ from common.exceptions import BusinessError
 from courses.selectors import courses_for
 from live import selectors
 from live.models import LiveClass
-from liveclass.models import LiveClassEvent
+from liveclass.models import LiveClassEvent, RoomConnection
 from rbac.models import Membership
 from rbac.selectors import role_permissions
 
@@ -131,6 +131,41 @@ def keep_events(events: list[dict]) -> None:
             record_events(live_class, rooms[str(live_class.public_id)])
 
 
+def _stay(message: dict, member: str, *, final: bool = False):
+    from liveclass.attendance import Stay
+
+    if not (s := message.get("stay")):
+        return None
+    joined_at, seen_at = parse_datetime(s["joined_at"]), parse_datetime(s["seen_at"])
+    seconds = s["seconds"]
+    if not (joined_at and seen_at and isinstance(seconds, int) and 0 <= seconds < 10**7):
+        raise ValueError("bad stay")
+    return Stay(
+        id=str(uuid.UUID(s["id"])),
+        member=str(uuid.UUID(member)),
+        joined_at=joined_at,
+        seen_at=max(joined_at, seen_at),
+        seconds=seconds,
+        final=final,
+    )
+
+
+def _is_connection(event: dict) -> bool:
+    """Connections have a table of their own. Raises ValueError when one is malformed."""
+    if event["type"] not in ("connected", "disconnected"):
+        return False
+    data = event["data"]
+    try:
+        event["connection"] = str(uuid.UUID(data["connection"]))
+        if event["type"] == "connected":
+            event["browser"] = str(data["browser"])[:255].replace("\x00", "")
+        else:
+            event["reason"] = RoomConnection.Reason(data["reason"]).value
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError("bad message") from error
+    return True
+
+
 def parse_events(raw: bytes) -> list[dict]:
     """Raises ValueError when the message is not what the realtime service sends."""
     try:
@@ -143,6 +178,7 @@ def parse_events(raw: bytes) -> list[dict]:
                 "type": e["type"],
                 "at": parse_datetime(e["at"]),
                 "data": e["data"] or {},
+                "stay": _stay(e, e["member"], final=e["type"] == "left"),
             }
             for e in json.loads(raw)["events"]
         ]
@@ -150,7 +186,7 @@ def parse_events(raw: bytes) -> list[dict]:
         raise ValueError("bad message") from error
     if len(events) > 1000 or any(
         e["role"] not in (HOST, STUDENT)
-        or e["type"] not in LiveClassEvent.Type
+        or not (e["type"] in LiveClassEvent.Type or _is_connection(e))
         or e["at"] is None
         or not isinstance(e["data"], dict)
         for e in events
@@ -160,7 +196,7 @@ def parse_events(raw: bytes) -> list[dict]:
 
 
 def recheck(room: str, members: list[dict]) -> dict:
-    """Is the room still open, and who has lost access? Everyone else is recorded as present."""
+    """Is the room still open, and who has lost access? The stays of everyone else are recorded."""
     live_class = (
         LiveClass.objects.all_tenants()
         .select_related("academy", "course", "lesson__subject", "topic")
@@ -169,8 +205,8 @@ def recheck(room: str, members: list[dict]) -> dict:
     )
     if live_class is None or live_class.academy.status == "cancelled":
         return {"open": False, "remove": []}
-    from live import services  # it imports this module
-    from liveclass.services import register
+    from liveclass.attendance import record_stays
+    from liveclass.services import participants_of, register
 
     with tenant_context(live_class.academy_id):
         allowed = {HOST: set(), STUDENT: set()}
@@ -193,7 +229,11 @@ def recheck(room: str, members: list[dict]) -> dict:
         here = {m["id"] for m in members if m["role"] == STUDENT} & eligible.keys()
         removed = register(live_class, {eligible[i]: STUDENT for i in here} | roles)
         allowed[STUDENT] = {i for i in here if eligible[i] not in removed}
-        services.record_presence(live_class, allowed[STUDENT])
+        stays = [m["stay"] for m in members if m["stay"]]
+        # From a service that does not measure stays yet, an empty list says nothing.
+        if stays or not members:
+            people = participants_of(live_class, {s.member for s in stays})
+            record_stays(live_class, stays, people, everyone=True)
     return {"open": True, "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]]}
 
 
@@ -202,7 +242,10 @@ def parse_recheck(raw: bytes) -> tuple[str, list[dict]]:
     try:
         data = json.loads(raw)
         room = str(uuid.UUID(data["room"]))
-        members = [{"id": str(uuid.UUID(m["id"])), "role": m["role"]} for m in data["members"]]
+        members = [
+            {"id": str(uuid.UUID(m["id"])), "role": m["role"], "stay": _stay(m, m["id"])}
+            for m in data["members"]
+        ]
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise ValueError("bad message") from error
     if len(members) > 1000 or any(m["role"] not in (HOST, STUDENT) for m in members):

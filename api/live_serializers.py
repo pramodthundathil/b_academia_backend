@@ -2,9 +2,15 @@ from rest_framework import serializers
 
 from api.serializers import IdMixin, MaterialSerializer, RichTextField, TenantField
 from courses.models import Course, Lesson, Topic
+from enrollments.models import Enrollment
 from live import native, selectors
 from live.models import LiveAttendance, LiveClass
-from liveclass.models import ClassRecording, LiveClassEvent, LiveClassParticipant
+from liveclass.models import (
+    AttendanceSession,
+    ClassRecording,
+    LiveClassEvent,
+    LiveClassParticipant,
+)
 from notifications.models import Notification
 
 
@@ -72,6 +78,7 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
     topic_title = serializers.CharField(source="topic.title", default="", read_only=True)
     host_name = serializers.CharField(source="host.full_name", default="", read_only=True)
     attended_count = serializers.IntegerField(read_only=True, default=0)
+    present_count = serializers.IntegerField(read_only=True, default=0)
     room_limit = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
 
@@ -101,6 +108,7 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "ended_at",
             "cancelled_at",
             "attended_count",
+            "present_count",
             "recording",
             "created_at",
         ]
@@ -125,6 +133,53 @@ class ParticipantSerializer(IdMixin, serializers.ModelSerializer):
         model = LiveClassParticipant
         fields = ["id", "member", "name", "role", "first_seen_at", "removed_at", "removed_by"]
         read_only_fields = fields
+
+
+class _StudentRow(IdMixin, serializers.ModelSerializer):
+    """A student of a course. `id` is the enrolment."""
+
+    student_id = serializers.UUIDField(source="student.public_id", read_only=True)
+    student = serializers.CharField(source="student.user.full_name", read_only=True)
+    student_email = serializers.CharField(source="student.user.email", read_only=True)
+    duration_seconds = serializers.IntegerField(source="seconds", read_only=True)
+
+
+class AttendanceSerializer(_StudentRow):
+    enrollment_id = serializers.UUIDField(source="public_id", read_only=True)
+    status = serializers.CharField(source="result", read_only=True)
+    joined_at = serializers.DateTimeField(read_only=True)
+    left_at = serializers.DateTimeField(read_only=True)
+    stays = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Enrollment
+        fields = [
+            "id", "enrollment_id", "student_id", "student", "student_email", "status",
+            "joined_at", "left_at", "duration_seconds", "stays",
+        ]  # fmt: skip
+
+
+class StaySerializer(IdMixin, serializers.ModelSerializer):
+    class Meta:
+        model = AttendanceSession
+        fields = ["id", "joined_at", "left_at", "duration_seconds"]
+
+
+class CourseAttendanceSerializer(_StudentRow):
+    present = serializers.IntegerField(read_only=True)
+    left_early = serializers.IntegerField(read_only=True)
+    missed = serializers.SerializerMethodField()
+    last_joined_at = serializers.DateTimeField(source="last_joined", read_only=True)
+
+    class Meta:
+        model = Enrollment
+        fields = [
+            "id", "student_id", "student", "student_email", "present", "left_early", "missed",
+            "duration_seconds", "last_joined_at",
+        ]  # fmt: skip
+
+    def get_missed(self, obj) -> int:
+        return max(0, self.context["held"][obj.pk] - obj.present - obj.left_early)
 
 
 class ChatSerializer(IdMixin, serializers.ModelSerializer):

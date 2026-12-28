@@ -11,7 +11,8 @@ from common.exceptions import BusinessError
 from enrollments.models import Enrollment
 from live.models import LiveClass
 from live.tasks import remove_from_native_room
-from liveclass.models import LiveClassEvent, LiveClassParticipant
+from liveclass.attendance import record_connections, record_stays
+from liveclass.models import LiveClassEvent, LiveClassParticipant, RoomConnection
 from rbac.models import Membership
 
 
@@ -38,17 +39,21 @@ def register(live_class: LiveClass, roles: dict[int, str]) -> set[int]:
     return {pk for pk, removed_at in known.items() if removed_at}
 
 
+def participants_of(live_class: LiveClass, member_ids) -> dict[str, int]:
+    return {
+        str(public_id): pk
+        for pk, public_id in LiveClassParticipant.objects.filter(
+            live_class=live_class, membership__public_id__in=member_ids
+        ).values_list("pk", "membership__public_id")
+    }
+
+
 def record_events(live_class: LiveClass, events: list[dict]) -> None:
     """Save events from the realtime service. Their ids are its own, so repeats are ignored."""
     roles = {e["member"]: e["role"] for e in events}
     members = dict(Membership.objects.filter(public_id__in=roles).values_list("pk", "public_id"))
     register(live_class, {pk: roles[str(public_id)] for pk, public_id in members.items()})
-    people = {
-        str(members[membership_id]): pk
-        for pk, membership_id in LiveClassParticipant.objects.filter(
-            live_class=live_class, membership_id__in=members
-        ).values_list("pk", "membership_id")
-    }
+    people = participants_of(live_class, roles)
     LiveClassEvent.objects.bulk_create(
         [
             LiveClassEvent(
@@ -61,20 +66,25 @@ def record_events(live_class: LiveClass, events: list[dict]) -> None:
                 occurred_at=e["at"],
             )
             for e in events
-            if e["member"] in people
+            if e["member"] in people and e["type"] in LiveClassEvent.Type
         ],
         ignore_conflicts=True,
     )
+    record_stays(live_class, [e["stay"] for e in events if e["stay"]], people)
+    if connections := [e for e in events if "connection" in e]:
+        record_connections(live_class, connections, people)
 
 
 def clear_old_events(batch: int = 5000) -> int:
-    """Delete chat and events past their time, a part at a time so that no lock lasts long."""
-    old = LiveClassEvent.objects.all_tenants().filter(
-        occurred_at__lt=timezone.now() - timedelta(days=settings.LIVE_EVENT_DAYS)
-    )
+    """Delete chat, events and connections past their time, a part at a time so that no lock lasts
+    long. Attendance stays."""
+    limit = timezone.now() - timedelta(days=settings.LIVE_EVENT_DAYS)
     total = 0
-    while ids := list(old.order_by("occurred_at").values_list("pk", flat=True)[:batch]):
-        total += LiveClassEvent.objects.all_tenants().filter(pk__in=ids).delete()[0]
+    for model, field in ((LiveClassEvent, "occurred_at"), (RoomConnection, "connected_at")):
+        rows = model.objects.all_tenants()
+        old = rows.filter(**{f"{field}__lt": limit}).order_by(field)
+        while ids := list(old.values_list("pk", flat=True)[:batch]):
+            total += rows.filter(pk__in=ids).delete()[0]
     return total
 
 

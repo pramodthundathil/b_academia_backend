@@ -1,6 +1,5 @@
 import json
 import time
-from datetime import timedelta
 from uuid import uuid4
 
 import jwt
@@ -95,34 +94,6 @@ def test_off_without_a_secret(trainer, native_class, settings):
     assert trainer.post(f"/api/v1/live-classes/{lc['id']}/join/").status_code == 409
 
 
-def test_attendance_counts_connected_time(
-    client, trainer, native_class, make_student, academy, tenant, monkeypatch
-):
-    stays, returns = make_student(), make_student()
-    lc = native_class()
-    start = timezone.now()
-
-    def report(seconds, *students):
-        monkeypatch.setattr(timezone, "now", lambda: start + timedelta(seconds=seconds))
-        inside = [{"id": str(s.member.public_id), "role": "student"} for s in students]
-        assert recheck(client, lc["id"], inside).json()["remove"] == []
-        monkeypatch.undo()
-
-    report(30, stays, returns)
-    report(60, stays, returns)
-    report(90, stays)  # 30 seconds so far for the one who left
-    report(120, stays)
-    report(150, stays, returns)  # back: the time away does not count
-    report(180, stays, returns)
-    report(180, stays, returns)  # the same report twice changes nothing
-    report(1000, stays, returns)  # a long silence counts for two minutes at most
-    with tenant(academy):
-        rows = {a.enrollment.student_id: a for a in LiveAttendance.objects.all()}
-    assert rows[stays.member.pk].duration_seconds == 150 + 120
-    assert rows[returns.member.pk].duration_seconds == 60 + 120
-    assert rows[returns.member.pk].left_at is None
-
-
 def test_recheck_removes_people_who_lost_access(
     client, trainer, native_class, make_student, make_academy, api_for
 ):
@@ -152,7 +123,11 @@ def test_recheck_queries_do_not_grow(
     lc = native_class()
     members = []
     for _ in range(6):
-        members.append({"id": str(make_student().member.public_id), "role": "student"})
+        now = timezone.now().isoformat()
+        stay = {"id": str(uuid4()), "joined_at": now, "seen_at": now, "seconds": 0}
+        members.append(
+            {"id": str(make_student().member.public_id), "role": "student", "stay": stay}
+        )
     with django_assert_max_num_queries(16):
         assert recheck(client, lc["id"], members).json()["remove"] == []
 

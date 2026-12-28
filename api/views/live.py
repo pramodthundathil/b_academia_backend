@@ -1,19 +1,25 @@
-from django.db.models import Q
+from datetime import timedelta
+
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.live_serializers import (
+    AttendanceSerializer,
     ChatSerializer,
     ClassRecordingSerializer,
+    CourseAttendanceSerializer,
     LiveClassEdit,
     LiveClassInput,
     LiveClassSerializer,
     LiveRecordingInput,
     MyLiveClassSerializer,
     ParticipantSerializer,
+    StaySerializer,
 )
 from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
@@ -23,6 +29,7 @@ from api.views.courses import check_teaches
 from api.views.learn import open_course
 from common.exceptions import BusinessError
 from courses import files
+from courses.selectors import courses_for
 from enrollments.models import Enrollment
 from enrollments.selectors import accessible_subject_ids
 from live import native, selectors, services
@@ -46,6 +53,7 @@ class LiveClassViewSet(TenantViewSet):
         "cancel": "live.cancel",
         "join": "live.host",
         "attendance": "live.attendance_view",
+        "stays": "live.attendance_view",
         "participants": "live.attendance_view",
         "remove": "live.host",
         "let_back": "live.host",
@@ -64,6 +72,13 @@ class LiveClassViewSet(TenantViewSet):
 
     def get_queryset(self):
         return selectors.live_classes_for(self.request.membership)
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        days = self.request.query_params.get("ended_within", "")  # days
+        if days.isascii() and days.isdigit() and len(days) < 5:
+            queryset = queryset.filter(ended_at__gte=timezone.now() - timedelta(days=int(days)))
+        return queryset
 
     def _out(self, items, **kwargs):
         return LiveClassSerializer(items, context={"membership": self.request.membership}, **kwargs)
@@ -137,9 +152,20 @@ class LiveClassViewSet(TenantViewSet):
 
     @action(detail=True, methods=["get"])
     def attendance(self, request, public_id):
-        lc = self.get_object()
-        rows = selectors.attendance_report(lc)
-        return Response({"results": rows, "count": len(rows)})
+        """Everyone who was there, and everyone who could have been."""
+        rows = _students(room_selectors.class_attendance(self._class()), request)
+        if status := request.query_params.get("status"):
+            rows = rows.filter(result=status)
+        rows = _sorted(rows, request, {"joined": "joined_at", "duration": "seconds"})
+        return self.paginated(rows, AttendanceSerializer)
+
+    @action(
+        detail=True, methods=["get"], url_path="attendance/(?P<enrollment_id>[0-9a-f-]{36})/stays"
+    )
+    def stays(self, request, public_id, enrollment_id):
+        lc = self._class()
+        enrollment = get_object_or_404(Enrollment, course_id=lc.course_id, public_id=enrollment_id)
+        return self.paginated(room_selectors.stays(lc, enrollment), StaySerializer)
 
     def _class(self):
         """For lists inside a class: ?search= is about the list, not about the class."""
@@ -235,6 +261,44 @@ def _student_live_class(request, live_class_id) -> tuple[Enrollment, LiveClass]:
     )
     enrollment = open_course(request, lc.course.public_id)
     return enrollment, lc
+
+
+def _students(rows, request):
+    if text := request.query_params.get("search", "").strip()[:100]:
+        rows = rows.filter(
+            Q(student__user__full_name__icontains=text) | Q(student__user__email__icontains=text)
+        )
+    return rows
+
+
+def _sorted(rows, request, fields: dict[str, str]):
+    """By name unless asked otherwise. Students without a value come last."""
+    ordering = request.query_params.get("ordering", "")
+    field = F({"student": "student__user__full_name", **fields}.get(ordering.lstrip("-"), ""))
+    if not field.name:
+        return rows.order_by("student__user__full_name", "pk")
+    down = ordering.startswith("-")
+    first = field.desc(nulls_last=True) if down else field.asc(nulls_last=True)
+    return rows.order_by(first, "student__user__full_name", "pk")
+
+
+class CourseAttendanceView(APIView):
+    """How often each student of a course came to its live classes."""
+
+    required = {"get": "live.attendance_view"}
+
+    def get(self, request, course_id):
+        course = get_object_or_404(courses_for(request.membership), public_id=course_id)
+        rows = _sorted(
+            _students(room_selectors.course_attendance(course), request),
+            request,
+            {"present": "present", "duration": "seconds", "last": "last_joined"},
+        )
+        pages = DefaultPagination()
+        page = pages.paginate_queryset(rows, request, view=self)
+        held = room_selectors.classes_held(course, page)
+        data = CourseAttendanceSerializer(page, many=True, context={"held": held}).data
+        return pages.get_paginated_response(data)
 
 
 class MyLiveClassesView(APIView):

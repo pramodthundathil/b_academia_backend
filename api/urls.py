@@ -125,6 +125,7 @@ urlpatterns = [
         "notifications/<uuid:notification_id>/read/",
         notifications.NotificationReadView.as_view(),
     ),
+    path("courses/<uuid:course_id>/attendance/", live.CourseAttendanceView.as_view()),
     path("courses/<uuid:course_id>/progress/", progress.CourseProgressView.as_view()),
     path("enrollments/<uuid:enrollment_id>/progress/", progress.StudentProgressView.as_view()),
     path("enrollments/<uuid:enrollment_id>/history/", progress.StudentHistoryView.as_view()),
