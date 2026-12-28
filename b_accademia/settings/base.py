@@ -227,6 +227,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "live.tasks.process_live_class_reminders",
         "schedule": 60.0,
     },
+    "clear-old-live-events": {
+        "task": "live.tasks.clear_old_live_events",
+        "schedule": crontab(hour=1, minute=0),
+    },
 }
 
 # --- Live classes (Academia's own rooms, `realtime/`) -----------------------
@@ -236,6 +240,8 @@ if LIVE_REALTIME_SECRET and len(LIVE_REALTIME_SECRET) < 32:
     raise ImproperlyConfigured("LIVE_REALTIME_SECRET must have at least 32 characters")
 LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080").rstrip("/")
 # Rooms stay small until load tests of the media server support more.
+# How long chat and other events of live classes are kept.
+LIVE_EVENT_DAYS = int(os.environ.get("LIVE_EVENT_DAYS", "90"))
 LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "6"))
 
 # --- Email ----------------------------------------------------------------

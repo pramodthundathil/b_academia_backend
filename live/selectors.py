@@ -10,6 +10,9 @@ from live.models import LiveAttendance, LiveClass
 from progress.models import LessonUnlock, MaterialProgress
 from progress.selectors import REQUIRED, course_tree, lessons_by_id
 
+# Newest added first. Ids only go up, so the primary key index does the sorting.
+NEWEST_FIRST = "-id"
+
 
 def live_classes_for(membership):
     """Live classes in courses this trainer/staff member may view."""
@@ -25,6 +28,8 @@ def live_classes_for(membership):
             "recording",
         )
         .annotate(attended_count=Count("attendances", distinct=True))
+        # Must be explicit: Django drops Meta.ordering from a query with a Count.
+        .order_by(NEWEST_FIRST)
     )
 
 

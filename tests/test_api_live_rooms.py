@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -13,7 +14,8 @@ from common.models import AuditLog
 from live import native
 from live.models import LiveClass
 from live.tasks import remove_from_native_room
-from liveclass.models import ClassRecording, LiveClassParticipant
+from liveclass.models import ClassRecording, LiveClassEvent, LiveClassParticipant
+from liveclass.services import clear_old_events
 
 RECHECK = "/api/v1/internal/live/recheck/"
 
@@ -212,3 +214,115 @@ def test_lists_are_paged_and_do_not_slow_down(trainer, room, make_student, repor
             )
     recordings, data = count_queries(f"{url}/recordings/?page_size=3")
     assert recordings <= few and len(data["results"]) == 3
+
+
+# --- chat and events ----------------------------------------------------------------
+EVENTS = "/api/v1/internal/live/events/"
+
+
+@pytest.fixture
+def happen(client):
+    """What the realtime service sends when something happened."""
+
+    def send(*events, secret_ok=True):
+        body = json.dumps({"events": list(events)}).encode()
+        stamp = str(int(time.time()))
+        signature = native.sign("POST", EVENTS, body, stamp) if secret_ok else "0" * 64
+        headers = {"X-Live-Timestamp": stamp, "X-Live-Signature": signature}
+        return client.post(EVENTS, body, content_type="application/json", headers=headers)
+
+    return send
+
+
+def event(url, who, kind="chat", role="student", at=None, **data):
+    return {
+        "id": str(uuid4()),
+        "room": url.split("/")[-1],
+        "type": kind,
+        "member": member(who),
+        "role": role,
+        "at": (at or timezone.now()).isoformat(),
+        "data": data or None,
+    }
+
+
+def test_chat_is_kept_once_and_in_order(trainer, room, make_student, happen):
+    student, url = make_student(), room()
+    now = timezone.now()
+    messages = [
+        event(url, student, at=now + timedelta(seconds=n), text=f"<b>{n}</b>") for n in range(5)
+    ]
+    joined = event(url, trainer, "joined", role="host")
+    assert happen(joined, *messages).status_code == 200
+    assert happen(*messages).status_code == 200  # sent again after a lost answer
+    assert trainer.get(f"{url}/participants/").json()["count"] == 2  # at once, without a report
+
+    data = trainer.get(f"{url}/chat/?page_size=2").json()
+    assert (data["count"], [m["text"] for m in data["results"]]) == (5, ["<b>4</b>", "<b>3</b>"])
+    assert data["results"][0]["name"] == student.member.user.full_name
+    assert data["results"][0]["id"] == messages[4]["id"]
+    older = student.get(f"{learn(url)}/chat/?before={messages[2]['id']}").json()["results"]
+    assert [m["text"] for m in older] == ["<b>1</b>", "<b>0</b>"]
+    assert student.get(f"{learn(url)}/chat/?before={uuid4()}").json()["count"] == 5
+    assert student.get(f"{learn(url)}/chat/?before=x").status_code == 400
+
+
+def test_who_can_read_chat(trainer, room, make_student, happen, api_for, academy, make_academy):
+    student, removed, url = make_student(), make_student(), room()
+    happen(event(url, student, text="hello"))
+    trainer.post(f"{url}/participants/{member(removed)}/remove/")
+    assert student.get(f"{learn(url)}/chat/").json()["count"] == 1
+    assert removed.get(f"{learn(url)}/chat/").status_code == 403
+    assert student.get(f"{url}/chat/").status_code == 403
+    assert api_for(academy, "student").get(f"{learn(url)}/chat/").status_code == 403
+    assert api_for(academy, "trainer").get(f"{url}/chat/").status_code == 404
+    elsewhere = api_for(make_academy(2), "student")
+    assert elsewhere.get(f"{learn(url)}/chat/").status_code == 404
+
+
+def test_events_need_a_signature_and_good_content(
+    trainer, room, make_student, happen, api_for, make_academy
+):
+    student, url = make_student(), room()
+    good = event(url, student, text="hello")
+    assert happen(good, secret_ok=False).status_code == 403
+    for wrong in ({"type": "party"}, {"at": "soon"}, {"member": "x"}, {"role": "owner"}):
+        assert happen({**good, **wrong}).status_code == 400
+    stranger = api_for(make_academy(2), "student")
+    unknown = event(f"/{uuid4()}", student, text="no such class")
+    assert happen(event(url, stranger, text="not theirs"), unknown).status_code == 200
+    assert not LiveClassEvent.objects.all_tenants().exists()
+
+
+def test_chat_queries_do_not_grow(trainer, room, make_student, happen):
+    url = room()
+
+    def count():
+        with CaptureQueriesContext(connection) as seen:
+            assert trainer.get(f"{url}/chat/").status_code == 200
+        return len(seen)
+
+    happen(event(url, make_student(), text="one"))
+    few = count()
+    with CaptureQueriesContext(connection) as one:
+        happen(event(url, make_student(), text="two"))
+    batch = [event(url, make_student(), text=f"{n}") for n in range(5)]
+    with CaptureQueriesContext(connection) as many:
+        happen(*batch)
+    assert count() <= few and len(many) <= len(one)
+
+
+def test_old_events_are_cleared(room, make_student, happen, settings):
+    settings.LIVE_EVENT_DAYS = 90
+    student, url = make_student(), room()
+    old = timezone.now() - timedelta(days=91)
+    happen(*[event(url, student, at=old, text="old") for _ in range(3)])
+    happen(event(url, student, text="new"))
+    assert clear_old_events(batch=2) == 3
+    assert [e.data["text"] for e in LiveClassEvent.objects.all_tenants()] == ["new"]
+
+
+def test_the_timer_uses_the_servers_clock(trainer, room):
+    data = trainer.post(f"{room(duration_minutes=40)}/join/").json()
+    assert data["duration_minutes"] == 40
+    assert data["started_at"] <= data["server_time"]

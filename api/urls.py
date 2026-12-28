@@ -65,6 +65,7 @@ urlpatterns = [
     path("webhooks/razorpay/", webhooks.razorpay_webhook),
     path("webhooks/razorpay/<uuid:academy_id>/", webhooks.academy_razorpay_webhook),
     path("internal/live/recheck/", webhooks.live_recheck),
+    path("internal/live/events/", webhooks.live_events),
     path("certificate-design/", certificates.DesignView.as_view()),
     path("permissions/", people.PermissionCatalogView.as_view()),
     path("files/<str:token>/", materials.file),
@@ -117,6 +118,7 @@ urlpatterns = [
     path("learn/courses/<uuid:course_id>/live-classes/", live.MyCourseLiveClassesView.as_view()),
     path("learn/live-classes/<uuid:live_class_id>/", live.MyLiveClassDetailView.as_view()),
     path("learn/live-classes/<uuid:live_class_id>/join/", live.MyLiveClassJoinView.as_view()),
+    path("learn/live-classes/<uuid:live_class_id>/chat/", live.MyLiveClassChatView.as_view()),
     path("notifications/", notifications.NotificationListView.as_view()),
     path("notifications/read-all/", notifications.NotificationReadAllView.as_view()),
     path(

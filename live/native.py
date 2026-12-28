@@ -12,12 +12,15 @@ import uuid
 
 import jwt
 from django.conf import settings
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from common.context import tenant_context
 from common.exceptions import BusinessError
 from courses.selectors import courses_for
 from live import selectors
 from live.models import LiveClass
+from liveclass.models import LiveClassEvent
 from rbac.models import Membership
 from rbac.selectors import role_permissions
 
@@ -62,7 +65,15 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
         settings.LIVE_REALTIME_SECRET,
         algorithm="HS256",
     )
-    return {"ws_path": "/rt/ws", "ticket": ticket, "ice_servers": []}
+    return {
+        "ws_path": "/rt/ws",
+        "ticket": ticket,
+        "ice_servers": [],
+        # For the class timer. The browser's own clock may be wrong.
+        "started_at": live_class.started_at,
+        "duration_minutes": live_class.duration_minutes,
+        "server_time": timezone.now(),
+    }
 
 
 def sign(method: str, path: str, body: bytes, timestamp: str) -> str:
@@ -105,6 +116,47 @@ def _tell_service(path: str, data: dict) -> None:
     )
     with urllib.request.urlopen(request, timeout=5):  # noqa: S310 - address from settings
         pass
+
+
+def keep_events(events: list[dict]) -> None:
+    """Save what the realtime service saw. The same event may arrive more than once."""
+    from liveclass.services import record_events
+
+    rooms: dict[str, list[dict]] = {}
+    for event in events:
+        rooms.setdefault(event["room"], []).append(event)
+    classes = LiveClass.objects.all_tenants().filter(public_id__in=rooms)
+    for live_class in classes:
+        with tenant_context(live_class.academy_id):
+            record_events(live_class, rooms[str(live_class.public_id)])
+
+
+def parse_events(raw: bytes) -> list[dict]:
+    """Raises ValueError when the message is not what the realtime service sends."""
+    try:
+        events = [
+            {
+                "id": uuid.UUID(e["id"]),
+                "room": str(uuid.UUID(e["room"])),
+                "member": str(uuid.UUID(e["member"])),
+                "role": e["role"],
+                "type": e["type"],
+                "at": parse_datetime(e["at"]),
+                "data": e["data"] or {},
+            }
+            for e in json.loads(raw)["events"]
+        ]
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise ValueError("bad message") from error
+    if len(events) > 1000 or any(
+        e["role"] not in (HOST, STUDENT)
+        or e["type"] not in LiveClassEvent.Type
+        or e["at"] is None
+        or not isinstance(e["data"], dict)
+        for e in events
+    ):
+        raise ValueError("bad message")
+    return events
 
 
 def recheck(room: str, members: list[dict]) -> dict:

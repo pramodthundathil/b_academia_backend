@@ -109,6 +109,14 @@ def remove_from_native_room(room: str, member: str) -> None:
 
 
 @shared_task
+def clear_old_live_events() -> int:
+    """Daily: chat and events are kept for LIVE_EVENT_DAYS."""
+    from liveclass.services import clear_old_events
+
+    return clear_old_events()
+
+
+@shared_task
 def process_live_class_reminders() -> int:
     """Periodic task: send 10-minute-before reminders for upcoming live classes."""
     from live import services

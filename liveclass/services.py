@@ -1,3 +1,6 @@
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -8,7 +11,8 @@ from common.exceptions import BusinessError
 from enrollments.models import Enrollment
 from live.models import LiveClass
 from live.tasks import remove_from_native_room
-from liveclass.models import LiveClassParticipant
+from liveclass.models import LiveClassEvent, LiveClassParticipant
+from rbac.models import Membership
 
 
 def register(live_class: LiveClass, roles: dict[int, str]) -> set[int]:
@@ -32,6 +36,46 @@ def register(live_class: LiveClass, roles: dict[int, str]) -> set[int]:
     if new:  # two reports may arrive together
         LiveClassParticipant.objects.bulk_create(new, ignore_conflicts=True)
     return {pk for pk, removed_at in known.items() if removed_at}
+
+
+def record_events(live_class: LiveClass, events: list[dict]) -> None:
+    """Save events from the realtime service. Their ids are its own, so repeats are ignored."""
+    roles = {e["member"]: e["role"] for e in events}
+    members = dict(Membership.objects.filter(public_id__in=roles).values_list("pk", "public_id"))
+    register(live_class, {pk: roles[str(public_id)] for pk, public_id in members.items()})
+    people = {
+        str(members[membership_id]): pk
+        for pk, membership_id in LiveClassParticipant.objects.filter(
+            live_class=live_class, membership_id__in=members
+        ).values_list("pk", "membership_id")
+    }
+    LiveClassEvent.objects.bulk_create(
+        [
+            LiveClassEvent(
+                academy_id=live_class.academy_id,
+                public_id=e["id"],
+                live_class=live_class,
+                participant_id=people[e["member"]],
+                type=e["type"],
+                data=e["data"],
+                occurred_at=e["at"],
+            )
+            for e in events
+            if e["member"] in people
+        ],
+        ignore_conflicts=True,
+    )
+
+
+def clear_old_events(batch: int = 5000) -> int:
+    """Delete chat and events past their time, a part at a time so that no lock lasts long."""
+    old = LiveClassEvent.objects.all_tenants().filter(
+        occurred_at__lt=timezone.now() - timedelta(days=settings.LIVE_EVENT_DAYS)
+    )
+    total = 0
+    while ids := list(old.order_by("occurred_at").values_list("pk", flat=True)[:batch]):
+        total += LiveClassEvent.objects.all_tenants().filter(pk__in=ids).delete()[0]
+    return total
 
 
 def _student(live_class: LiveClass, member_id):
@@ -63,6 +107,14 @@ def _change(live_class: LiveClass, member_id, *, actor, remove: bool) -> LiveCla
         return person
     person.removed_at, person.removed_by = (timezone.now(), actor) if remove else (None, None)
     person.save(update_fields=["removed_at", "removed_by", "updated_at"])
+    if remove:
+        LiveClassEvent.objects.create(
+            academy_id=lc.academy_id,
+            live_class=lc,
+            participant=person,
+            type=LiveClassEvent.Type.REMOVED,
+            occurred_at=person.removed_at,
+        )
     audit.record(
         "live_class.student_removed" if remove else "live_class.student_let_back",
         lc,

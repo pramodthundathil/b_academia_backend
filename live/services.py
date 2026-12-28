@@ -280,11 +280,16 @@ def _require_student_access(live_class: LiveClass, enrollment: Enrollment) -> No
         raise PermissionDenied(reason, code)
 
 
-def enter_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
-    """Entering is not attendance: only being connected to the room counts."""
+def check_student(live_class: LiveClass, enrollment: Enrollment) -> None:
+    """May this student be in the room?"""
     _require_student_access(live_class, enrollment)
     if removed_from(enrollment.student, [live_class]):
         raise PermissionDenied("The teacher removed you from this class.", "removed_from_class")
+
+
+def enter_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
+    """Entering is not attendance: only being connected to the room counts."""
+    check_student(live_class, enrollment)
     return native.room_access(live_class, enrollment.student, role=native.STUDENT)
 
 

@@ -4,7 +4,7 @@ from api.serializers import IdMixin, MaterialSerializer, RichTextField, TenantFi
 from courses.models import Course, Lesson, Topic
 from live import native, selectors
 from live.models import LiveAttendance, LiveClass
-from liveclass.models import ClassRecording, LiveClassParticipant
+from liveclass.models import ClassRecording, LiveClassEvent, LiveClassParticipant
 from notifications.models import Notification
 
 
@@ -124,6 +124,22 @@ class ParticipantSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = LiveClassParticipant
         fields = ["id", "member", "name", "role", "first_seen_at", "removed_at", "removed_by"]
+        read_only_fields = fields
+
+
+class ChatSerializer(IdMixin, serializers.ModelSerializer):
+    """The same shape as a message in the room."""
+
+    name = serializers.CharField(
+        source="participant.membership.user.full_name", default="", read_only=True
+    )
+    role = serializers.CharField(source="participant.role", default="", read_only=True)
+    text = serializers.CharField(source="data.text", read_only=True)
+    at = serializers.DateTimeField(source="occurred_at", read_only=True)
+
+    class Meta:
+        model = LiveClassEvent
+        fields = ["id", "name", "role", "text", "at"]
         read_only_fields = fields
 
 

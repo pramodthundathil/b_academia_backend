@@ -49,3 +49,16 @@ def live_recheck(request):
     except ValueError:
         return HttpResponse(status=400)
     return JsonResponse(native.recheck(room, members))
+
+
+@csrf_exempt  # proved by the signature our own realtime service adds
+@require_POST
+def live_events(request):
+    if not native.signature_ok(request):
+        return HttpResponse(status=403)
+    try:
+        events = native.parse_events(request.body)
+    except ValueError:
+        return HttpResponse(status=400)
+    native.keep_events(events)
+    return JsonResponse({})

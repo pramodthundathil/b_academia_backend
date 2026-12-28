@@ -364,3 +364,35 @@ def test_student_dashboard_live_list_and_non_sequential_subject(
     with tenant_context(other_academy.pk):
         assert not LiveClass.objects.exists()
         assert not Notification.objects.exists()
+
+
+def test_live_class_lists_show_the_newest_added_first(
+    trainer, world, make_student, api_for, academy
+):
+    student = make_student()
+    # The first one added has the latest time, so the two orders are different.
+    for title, hours in [("First", 9), ("Second", 1), ("Third", 5)]:
+        res = trainer.post(
+            "/api/v1/live-classes/",
+            {
+                "topic": str(world.topics[0].public_id),
+                "title": title,
+                "scheduled_at": (timezone.now() + timedelta(hours=hours)).isoformat(),
+            },
+            format="json",
+        )
+        assert res.status_code == 201, res.json()
+
+    def titles(client, url):
+        return [row["title"] for row in client.get(url).json()["results"]]
+
+    course = world.course.public_id
+    newest = ["Third", "Second", "First"]
+    by_schedule = ["First", "Third", "Second"]
+    staff_url = f"/api/v1/live-classes/?course={course}"
+    assert titles(trainer, staff_url) == newest
+    assert titles(api_for(academy, "academy_admin"), staff_url) == newest
+    assert titles(trainer, f"{staff_url}&ordering=-scheduled") == by_schedule
+    for url in (f"/api/v1/learn/courses/{course}/live-classes/", "/api/v1/learn/live-classes/"):
+        assert titles(student, url) == newest
+        assert titles(student, f"{url}?ordering=-scheduled") == by_schedule

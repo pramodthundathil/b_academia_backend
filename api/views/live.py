@@ -1,10 +1,12 @@
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from rest_framework import serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.live_serializers import (
+    ChatSerializer,
     ClassRecordingSerializer,
     LiveClassEdit,
     LiveClassInput,
@@ -47,6 +49,7 @@ class LiveClassViewSet(TenantViewSet):
         "participants": "live.attendance_view",
         "remove": "live.host",
         "let_back": "live.host",
+        "chat": "live.host",
         "recordings": "live.view",
         "recording": "live.host",
     }
@@ -147,6 +150,8 @@ class LiveClassViewSet(TenantViewSet):
         rows = room_selectors.participants(self._class())
         if role := request.query_params.get("role"):
             rows = rows.filter(role=role)
+        if request.query_params.get("removed") == "true":
+            rows = rows.filter(removed_at__isnull=False)
         if text := request.query_params.get("search", "").strip()[:100]:
             rows = rows.filter(membership__user__full_name__icontains=text)
         return self.paginated(rows, ParticipantSerializer)
@@ -164,6 +169,11 @@ class LiveClassViewSet(TenantViewSet):
     def let_back(self, request, public_id, member_id):
         row = room_services.let_back(self.get_object(), member_id, actor=request.user)
         return Response(ParticipantSerializer(row).data)
+
+    @action(detail=True, methods=["get"])
+    def chat(self, request, public_id):
+        rows = room_selectors.chat(self._class(), _message_id(request))
+        return self.paginated(rows, ChatSerializer)
 
     @action(detail=True, methods=["get"])
     def recordings(self, request, public_id):
@@ -185,6 +195,18 @@ class LiveClassViewSet(TenantViewSet):
             },
             status=201,
         )
+
+
+def _message_id(request):
+    if before := request.query_params.get("before"):
+        return serializers.UUIDField().run_validation(before)
+
+
+def _in_order(live_classes, request):
+    """Newest added first. Short previews of coming classes ask for the schedule order."""
+    if request.query_params.get("ordering") == "-scheduled":
+        return live_classes.order_by("-scheduled_at", "-id")
+    return live_classes.order_by(selectors.NEWEST_FIRST)
 
 
 def _student_context(request, enrollments: list[Enrollment], live_classes: list[LiveClass]) -> dict:
@@ -256,10 +278,10 @@ class MyLiveClassesView(APIView):
             )
             .exclude(topic__is_published=False)
             .select_related("academy", "course", "lesson__subject", "topic", "host", "recording")
-            .order_by("-scheduled_at", "-id")
         )
         if status := request.query_params.get("status"):
             qs = qs.filter(status=status)
+        qs = _in_order(qs, request)
         pages = DefaultPagination()
         page = list(pages.paginate_queryset(qs, request, view=self))
         ctx = _student_context(request, enrollments, page)
@@ -279,6 +301,7 @@ class MyCourseLiveClassesView(APIView):
             qs = qs.filter(topic__public_id=topic)
         if status := request.query_params.get("status"):
             qs = qs.filter(status=status)
+        qs = _in_order(qs, request)
         pages = DefaultPagination()
         page = list(pages.paginate_queryset(qs, request, view=self))
         ctx = _student_context(request, [enrollment], page)
@@ -303,3 +326,17 @@ class MyLiveClassJoinView(APIView):
     def post(self, request, live_class_id):
         enrollment, lc = _student_live_class(request, live_class_id)
         return Response(services.enter_room(lc, enrollment))
+
+
+class MyLiveClassChatView(APIView):
+    """For people who may be in the class: the messages from before they came."""
+
+    required = {"get": ANY_MEMBER}
+
+    def get(self, request, live_class_id):
+        enrollment, lc = _student_live_class(request, live_class_id)
+        services.check_student(lc, enrollment)
+        pages = DefaultPagination()
+        rows = room_selectors.chat(lc, _message_id(request))
+        page = pages.paginate_queryset(rows, request, view=self)
+        return pages.get_paginated_response(ChatSerializer(page, many=True).data)
