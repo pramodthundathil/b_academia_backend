@@ -13,7 +13,6 @@ from enrollments.models import Enrollment, StudentPlan
 from enrollments.services import enroll
 from home_auth.models import User
 from live import services
-from live.models import LiveClass
 from rbac.models import Membership, Role
 from tenants.models import Academy, BillingSettings, PlatformPlan
 from tenants.services import onboard_academy
@@ -62,7 +61,6 @@ class Command(BaseCommand):
                 title="Demo live class",
                 scheduled_at=timezone.now(),
                 duration_minutes=40,
-                engine=LiveClass.Engine.NATIVE,
             )
         return {
             "password": password,

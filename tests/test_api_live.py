@@ -9,6 +9,7 @@ from courses import services as course_services
 from courses.models import Material
 from enrollments.models import StudentPlan
 from enrollments.services import enroll
+from live import native
 from live.models import LiveAttendance, LiveClass
 from notifications.models import Notification
 from progress.models import MaterialProgress
@@ -75,7 +76,7 @@ def test_trainer_schedules_live_class_notifies_only_unlocked_members(
     assert body["course"] == str(world.course.public_id)
     assert body["lesson"] == str(world.lessons[1].public_id)
     assert body["topic"] == str(world.topics[1].public_id)
-    assert body["meeting_url"].startswith("https://meet.jit.si/ba-")
+    assert "jitsi" not in str(body)
 
     # Only the student for whom Lesson 2 is unlocked got notified in-app and by email.
     assert [m.to[0] for m in mail.outbox] == [unlocked_student.member.user.email]
@@ -140,14 +141,13 @@ def test_lesson_locking_and_ongoing_completed_attendance_rules(
     assert by_id[lc1["id"]]["can_attend"] is True
     assert by_id[lc2["id"]]["can_attend"] is False
     assert by_id[lc2["id"]]["is_locked"] is True
-    assert by_id[lc2["id"]]["meeting_url"] == ""
     assert by_id[lc2["id"]]["room_name"] == ""
     assert ongoing_student.post(f"/api/v1/learn/live-classes/{lc2['id']}/join/").status_code == 403
 
     # Completed student has Lesson 2 unlocked -> can join Lesson 2!
     join2 = completed_student.post(f"/api/v1/learn/live-classes/{lc2['id']}/join/")
     assert join2.status_code == 200
-    assert join2.json()["jitsi"]["room_name"] == lc2["room_name"]
+    assert join2.json()["ticket"]
 
     # If trainer overrides/unlocks Lesson 2 for ongoing_student, they can now join too!
     with tenant(academy):
@@ -210,9 +210,6 @@ def test_subject_scoped_student_cannot_join_unpaid_subject_live_class(
 def test_recording_attendance_and_usage_saved_on_live_class_end(
     trainer, world, make_student, academy, tenant, settings, django_capture_on_commit_callbacks
 ):
-    settings.JITSI_APP_ID = "ba_app"
-    settings.JITSI_APP_SECRET = "secret_key_for_tests"
-
     s1 = make_student()
     s2 = make_student()  # eligible (Lesson 1) but will not join -> absent
 
@@ -230,20 +227,17 @@ def test_recording_attendance_and_usage_saved_on_live_class_end(
 
     start = trainer.post(f"/api/v1/live-classes/{lc['id']}/start/")
     assert start.status_code == 200
-    assert start.json()["jitsi"]["jwt"]
 
-    # Student 1 joins, heartbeats, leaves
-    j = s1.post(f"/api/v1/learn/live-classes/{lc['id']}/join/")
-    assert j.status_code == 200 and j.json()["jitsi"]["jwt"]
-    assert s1.post(f"/api/v1/learn/live-classes/{lc['id']}/heartbeat/").status_code == 200
+    # The realtime service reports that student 1 is in the room
+    assert s1.post(f"/api/v1/learn/live-classes/{lc['id']}/join/").status_code == 200
+    here = [{"id": str(s1.member.public_id), "role": "student"}]
+    assert native.recheck(lc["id"], here) == {"open": True, "remove": []}
 
     # Simulate 60s elapsed so student 1 is marked present
     with tenant(academy):
         att = LiveAttendance.objects.get(live_class__public_id=lc["id"], enrollment=s1.enrollment)
         att.duration_seconds = 60
         att.save(update_fields=["duration_seconds"])
-
-    assert s1.post(f"/api/v1/learn/live-classes/{lc['id']}/leave/").status_code == 200
 
     # Trainer uploads/saves recording for the live class
     rec_init = trainer.post(

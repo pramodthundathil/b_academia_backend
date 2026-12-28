@@ -1,5 +1,6 @@
 import json
 import time
+from datetime import timedelta
 from uuid import uuid4
 
 import jwt
@@ -23,7 +24,6 @@ def native_class(trainer, world):
                 "topic": str(world.topics[topic].public_id),
                 "title": "Own room",
                 "scheduled_at": timezone.now().isoformat(),
-                "engine": "native",
                 **extra,
             },
             format="json",
@@ -31,7 +31,7 @@ def native_class(trainer, world):
         assert res.status_code == 201, res.json()
         if start:
             started = trainer.post(f"/api/v1/live-classes/{res.json()['id']}/start/")
-            assert started.status_code == 200 and started.json()["jitsi"] is None
+            assert started.status_code == 200
         return res.json()
 
     return make
@@ -58,40 +58,24 @@ def recheck(client, room, members, *, secret_ok=True, path=RECHECK, at=None):
     )
 
 
-def test_jitsi_stays_the_default(trainer, world):
-    lc = trainer.post(
-        "/api/v1/live-classes/",
-        {
-            "topic": str(world.topics[0].public_id),
-            "title": "As before",
-            "scheduled_at": timezone.now().isoformat(),
-        },
-        format="json",
-    ).json()
-    assert lc["engine"] == "jitsi" and lc["meeting_url"]
-    assert trainer.post(f"/api/v1/live-classes/{lc['id']}/join/").status_code == 409
-
-
 def test_tickets_carry_the_role_django_chose(trainer, native_class, make_student):
     student = make_student()
     lc = native_class()
-    assert lc["meeting_url"] == "" and lc["jitsi_domain"] == ""
     host = trainer.post(f"/api/v1/live-classes/{lc['id']}/join/", {"role": "student"})
-    seen = read(host.json()["native"])
+    seen = read(host.json())
     assert (seen["role"], seen["room"]) == ("host", lc["id"])
     assert seen["sub"] == str(trainer.member.public_id)
     assert seen["exp"] - seen["iat"] == 60
 
     url = f"/api/v1/learn/live-classes/{lc['id']}"
     res = student.post(f"{url}/join/", {"role": "host"}, format="json")
-    assert res.status_code == 200 and res.json()["jitsi"] is None
-    mine = read(res.json()["native"])
+    assert res.status_code == 200
+    mine = read(res.json())
     assert mine["role"] == "student" and mine["jti"] != seen["jti"]
-    # A student cannot use the host's address, and the browser cannot claim attendance.
+    # A student cannot use the host's address, and asking for a ticket is not attendance.
     assert student.post(f"/api/v1/live-classes/{lc['id']}/join/").status_code == 403
-    assert student.post(f"{url}/heartbeat/").status_code == 409
     assert not LiveAttendance.objects.all_tenants().exists()
-    assert student.get(f"{url}/").json()["jitsi"] is None
+    assert student.get(f"{url}/").json()["page_url"].endswith(f"/live/{lc['id']}")
 
 
 def test_no_ticket_without_access(trainer, native_class, make_student, api_for, academy):
@@ -105,21 +89,38 @@ def test_no_ticket_without_access(trainer, native_class, make_student, api_for, 
     assert trainer.post(f"/api/v1/live-classes/{waiting['id']}/join/").status_code == 409
 
 
-def test_off_without_a_secret(trainer, world, native_class, settings):
-    lc = native_class()
+def test_off_without_a_secret(trainer, native_class, settings):
     settings.LIVE_REALTIME_SECRET = ""
+    lc = native_class()  # it can still be planned
     assert trainer.post(f"/api/v1/live-classes/{lc['id']}/join/").status_code == 409
-    res = trainer.post(
-        "/api/v1/live-classes/",
-        {
-            "topic": str(world.topics[0].public_id),
-            "title": "No room",
-            "scheduled_at": timezone.now().isoformat(),
-            "engine": "native",
-        },
-        format="json",
-    )
-    assert res.status_code == 409
+
+
+def test_attendance_counts_connected_time(
+    client, trainer, native_class, make_student, academy, tenant, monkeypatch
+):
+    stays, returns = make_student(), make_student()
+    lc = native_class()
+    start = timezone.now()
+
+    def report(seconds, *students):
+        monkeypatch.setattr(timezone, "now", lambda: start + timedelta(seconds=seconds))
+        inside = [{"id": str(s.member.public_id), "role": "student"} for s in students]
+        assert recheck(client, lc["id"], inside).json()["remove"] == []
+        monkeypatch.undo()
+
+    report(30, stays, returns)
+    report(60, stays, returns)
+    report(90, stays)  # 30 seconds so far for the one who left
+    report(120, stays)
+    report(150, stays, returns)  # back: the time away does not count
+    report(180, stays, returns)
+    report(180, stays, returns)  # the same report twice changes nothing
+    report(1000, stays, returns)  # a long silence counts for two minutes at most
+    with tenant(academy):
+        rows = {a.enrollment.student_id: a for a in LiveAttendance.objects.all()}
+    assert rows[stays.member.pk].duration_seconds == 150 + 120
+    assert rows[returns.member.pk].duration_seconds == 60 + 120
+    assert rows[returns.member.pk].left_at is None
 
 
 def test_recheck_removes_people_who_lost_access(
@@ -152,7 +153,7 @@ def test_recheck_queries_do_not_grow(
     members = []
     for _ in range(6):
         members.append({"id": str(make_student().member.public_id), "role": "student"})
-    with django_assert_max_num_queries(8):
+    with django_assert_max_num_queries(16):
         assert recheck(client, lc["id"], members).json()["remove"] == []
 
 
@@ -188,4 +189,4 @@ def test_demo_command_is_for_development_only(plan, settings, capsys):
     first, second = (json.loads(line) for line in capsys.readouterr().out.splitlines())
     assert first["password"] != second["password"]
     assert first["trainer_page"] != second["trainer_page"]
-    assert LiveClass.objects.all_tenants().filter(engine="native").count() == 2
+    assert LiveClass.objects.all_tenants().count() == 2

@@ -1,7 +1,6 @@
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -24,6 +23,7 @@ from enrollments.models import Enrollment
 from enrollments.selectors import accessible_subject_ids
 from live import native, selectors, services
 from live.models import LiveAttendance, LiveClass
+from live.tasks import live_class_url
 from progress.selectors import course_tree, lessons_by_id
 
 
@@ -37,7 +37,6 @@ class LiveClassViewSet(TenantViewSet):
         "start": "live.host",
         "end": "live.host",
         "cancel": "live.cancel",
-        "room": "live.host",
         "join": "live.host",
         "attendance": "live.attendance_view",
         "recording": "live.host",
@@ -91,8 +90,7 @@ class LiveClassViewSet(TenantViewSet):
     def start(self, request, public_id):
         lc = services.start_live_class(self.get_object(), actor=request.user)
         lc = self.get_queryset().get(pk=lc.pk)
-        jitsi = selectors.jitsi_config(lc, request.user, is_moderator=True)
-        return Response({**self._out(lc).data, "jitsi": jitsi})
+        return Response(self._out(lc).data)
 
     @action(detail=True, methods=["post"])
     def end(self, request, public_id):
@@ -106,20 +104,10 @@ class LiveClassViewSet(TenantViewSet):
         lc = self.get_queryset().get(pk=lc.pk)
         return Response(self._out(lc).data)
 
-    @action(detail=True, methods=["get"])
-    def room(self, request, public_id):
-        lc = self.get_object()
-        if lc.engine != LiveClass.Engine.JITSI:
-            raise BusinessError("This class uses an Academia room.")
-        return Response(selectors.jitsi_config(lc, request.user, is_moderator=True))
-
     @action(detail=True, methods=["post"])
     def join(self, request, public_id):
-        """A host's ticket to an Academia room."""
-        lc = self.get_object()
-        if lc.engine != LiveClass.Engine.NATIVE:
-            raise BusinessError("This class uses a Jitsi room.")
-        return Response({"native": native.room_access(lc, request.membership, role=native.HOST)})
+        """A host's ticket to the room."""
+        return Response(native.room_access(self.get_object(), request.membership, role=native.HOST))
 
     @action(detail=True, methods=["get"])
     def attendance(self, request, public_id):
@@ -248,11 +236,7 @@ class MyLiveClassDetailView(APIView):
         enrollment, lc = _student_live_class(request, live_class_id)
         ctx = _student_context(request, [enrollment], [lc])
         data = MyLiveClassSerializer(lc, context=ctx).data
-        data["jitsi"] = (
-            selectors.jitsi_config(lc, request.user, is_moderator=False)
-            if data["can_attend"]
-            else None
-        )
+        data["page_url"] = live_class_url(lc)  # the mobile app opens the class in the browser
         return Response(data)
 
 
@@ -261,44 +245,4 @@ class MyLiveClassJoinView(APIView):
 
     def post(self, request, live_class_id):
         enrollment, lc = _student_live_class(request, live_class_id)
-        if lc.engine == LiveClass.Engine.NATIVE:
-            access = services.enter_native_room(lc, enrollment)
-            return Response({"attendance": None, "jitsi": None, "native": access})
-        att = services.join_live_class(lc, enrollment)
-        return Response(
-            {
-                "attendance": {
-                    "status": att.status,
-                    "joined_at": att.joined_at,
-                    "left_at": att.left_at,
-                    "duration_seconds": att.duration_seconds,
-                },
-                "jitsi": selectors.jitsi_config(lc, request.user, is_moderator=False),
-            }
-        )
-
-
-class MyLiveClassHeartbeatView(APIView):
-    required = {"post": ANY_MEMBER}
-
-    def post(self, request, live_class_id):
-        enrollment, lc = _student_live_class(request, live_class_id)
-        att = services.heartbeat_live_class(lc, enrollment)
-        return Response({"status": att.status, "duration_seconds": att.duration_seconds})
-
-
-class MyLiveClassLeaveView(APIView):
-    required = {"post": ANY_MEMBER}
-
-    def post(self, request, live_class_id):
-        enrollment, lc = _student_live_class(request, live_class_id)
-        allowed, reason = selectors.student_live_access(lc, enrollment)
-        if not allowed:
-            raise PermissionDenied(reason, "lesson_locked")
-        att = services.leave_live_class(lc, enrollment)
-        return Response(
-            {
-                "status": att.status if att else "absent",
-                "duration_seconds": att.duration_seconds if att else 0,
-            }
-        )
+        return Response(services.enter_room(lc, enrollment))

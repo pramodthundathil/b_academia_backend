@@ -34,7 +34,7 @@ def enabled() -> bool:
 def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> dict:
     """What a browser needs to enter the room. The caller has already checked access."""
     if not enabled():
-        raise BusinessError("Academia live rooms are not set up on this server.")
+        raise BusinessError("Live rooms are not set up on this server.")
     if live_class.status != LiveClass.Status.LIVE:
         raise BusinessError(
             "This live class has not started yet."
@@ -95,15 +95,17 @@ def close_room(room: str) -> None:
 
 
 def recheck(room: str, members: list[dict]) -> dict:
-    """Is the room still open, and who in it has lost access since they came in?"""
+    """Is the room still open, and who has lost access? Everyone else is recorded as present."""
     live_class = (
         LiveClass.objects.all_tenants()
         .select_related("academy", "course", "lesson__subject", "topic")
-        .filter(public_id=room, engine=LiveClass.Engine.NATIVE, status=LiveClass.Status.LIVE)
+        .filter(public_id=room, status=LiveClass.Status.LIVE)
         .first()
     )
     if live_class is None or live_class.academy.status == "cancelled":
         return {"open": False, "remove": []}
+    from live import services  # it imports this module
+
     with tenant_context(live_class.academy_id):
         allowed = {HOST: set(), STUDENT: set()}
         if any(m["role"] == STUDENT for m in members):
@@ -119,6 +121,8 @@ def recheck(room: str, members: list[dict]) -> dict:
                 and courses_for(membership).filter(pk=live_class.course_id).exists()
             ):
                 allowed[HOST].add(str(membership.public_id))
+        here = {m["id"] for m in members if m["role"] == STUDENT}
+        services.record_presence(live_class, here & allowed[STUDENT])
     return {"open": True, "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]]}
 
 

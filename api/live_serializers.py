@@ -15,12 +15,6 @@ class LiveClassInput(serializers.Serializer):
     description = RichTextField()
     scheduled_at = serializers.DateTimeField()
     duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=60)
-    meeting_url = serializers.URLField(
-        max_length=1000, required=False, allow_blank=True, default=""
-    )
-    engine = serializers.ChoiceField(
-        choices=LiveClass.Engine.choices, default=LiveClass.Engine.JITSI
-    )
 
     def validate(self, data):
         topic = data.get("topic")
@@ -53,7 +47,6 @@ class LiveClassEdit(serializers.Serializer):
     description = RichTextField()
     scheduled_at = serializers.DateTimeField(required=False)
     duration_minutes = serializers.IntegerField(min_value=1, max_value=600, required=False)
-    meeting_url = serializers.URLField(max_length=1000, required=False, allow_blank=True)
 
 
 class LiveRecordingInput(serializers.Serializer):
@@ -94,10 +87,7 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
-            "engine",
             "room_name",
-            "jitsi_domain",
-            "meeting_url",
             "started_at",
             "ended_at",
             "cancelled_at",
@@ -130,7 +120,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
     lock_reason = serializers.SerializerMethodField()
     can_join = serializers.SerializerMethodField()
     room_name = serializers.SerializerMethodField()
-    meeting_url = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
     attendance = serializers.SerializerMethodField()
 
@@ -152,7 +141,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
-            "engine",
             "started_at",
             "ended_at",
             "can_attend",
@@ -160,7 +148,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "lock_reason",
             "can_join",
             "room_name",
-            "meeting_url",
             "recording",
             "attendance",
         ]
@@ -188,9 +175,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
 
     def get_room_name(self, obj) -> str:
         return obj.room_name if self._access(obj)[0] else ""
-
-    def get_meeting_url(self, obj) -> str:
-        return obj.meeting_url if self._access(obj)[0] else ""
 
     def get_recording(self, obj):
         if not self._access(obj)[0] or not obj.recording or not obj.recording.ready:

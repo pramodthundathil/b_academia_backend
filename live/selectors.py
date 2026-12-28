@@ -1,11 +1,5 @@
-import base64
-import hashlib
-import hmac
-import json
-import time
 from collections import defaultdict
 
-from django.conf import settings
 from django.db.models import Count
 
 from courses.models import Course, Lesson, Material
@@ -214,55 +208,3 @@ def attendance_report(live_class: LiveClass) -> list[dict]:
                 }
             )
     return report
-
-
-def _b64url(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def _jitsi_jwt(live_class: LiveClass, user, *, is_moderator: bool) -> str:
-    app_id = getattr(settings, "JITSI_APP_ID", "")
-    secret = getattr(settings, "JITSI_APP_SECRET", "")
-    if not (app_id and secret):
-        return ""
-    domain = live_class.jitsi_domain or settings.JITSI_DOMAIN
-    now = int(time.time())
-    header = {"alg": "HS256", "typ": "JWT"}
-    payload = {
-        "aud": "jitsi",
-        "iss": app_id,
-        "sub": domain,
-        "room": live_class.room_name,
-        "iat": now,
-        "nbf": now - 10,
-        "exp": now + 6 * 3600,
-        "context": {
-            "user": {
-                "id": str(user.public_id),
-                "name": user.full_name,
-                "email": user.email,
-                "moderator": is_moderator,
-            }
-        },
-    }
-    signing_input = (
-        f"{_b64url(json.dumps(header, separators=(',', ':')).encode())}."
-        f"{_b64url(json.dumps(payload, separators=(',', ':')).encode())}"
-    )
-    sig = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
-    return f"{signing_input}.{_b64url(sig)}"
-
-
-def jitsi_config(live_class: LiveClass, user, *, is_moderator: bool) -> dict | None:
-    if live_class.engine != LiveClass.Engine.JITSI:
-        return None
-    domain = live_class.jitsi_domain or settings.JITSI_DOMAIN
-    return {
-        "domain": domain,
-        "room_name": live_class.room_name,
-        "meeting_url": live_class.meeting_url or f"https://{domain}/{live_class.room_name}",
-        "jwt": _jitsi_jwt(live_class, user, is_moderator=is_moderator),
-        "display_name": user.full_name,
-        "email": user.email,
-        "is_moderator": is_moderator,
-    }

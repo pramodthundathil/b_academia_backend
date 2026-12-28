@@ -117,11 +117,6 @@ urlpatterns = [
     path("learn/courses/<uuid:course_id>/live-classes/", live.MyCourseLiveClassesView.as_view()),
     path("learn/live-classes/<uuid:live_class_id>/", live.MyLiveClassDetailView.as_view()),
     path("learn/live-classes/<uuid:live_class_id>/join/", live.MyLiveClassJoinView.as_view()),
-    path(
-        "learn/live-classes/<uuid:live_class_id>/heartbeat/",
-        live.MyLiveClassHeartbeatView.as_view(),
-    ),
-    path("learn/live-classes/<uuid:live_class_id>/leave/", live.MyLiveClassLeaveView.as_view()),
     path("notifications/", notifications.NotificationListView.as_view()),
     path("notifications/read-all/", notifications.NotificationReadAllView.as_view()),
     path(

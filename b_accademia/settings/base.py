@@ -228,11 +228,6 @@ CELERY_BEAT_SCHEDULE = {
     },
 }
 
-# --- Live classes (Jitsi Meet) --------------------------------------------
-JITSI_DOMAIN = os.environ.get("JITSI_DOMAIN", "meet.jit.si").strip().rstrip("/")
-JITSI_APP_ID = os.environ.get("JITSI_APP_ID", "").strip()
-JITSI_APP_SECRET = os.environ.get("JITSI_APP_SECRET", "").strip()
-
 # --- Live classes (Academia's own rooms, `realtime/`) -----------------------
 # Shared with the realtime service (RT_SECRET there). Empty turns Academia rooms off.
 LIVE_REALTIME_SECRET = os.environ.get("LIVE_REALTIME_SECRET", "").strip()
