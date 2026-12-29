@@ -107,7 +107,8 @@ def test_recheck_removes_people_who_lost_access(
         return {"id": str(who.member.public_id), "role": role}
 
     inside = [member(trainer, "host"), member(keeps, "student"), member(loses, "student")]
-    assert recheck(client, lc["id"], inside).json() == {"open": True, "remove": []}
+    answer = recheck(client, lc["id"], inside).json()
+    assert (answer["open"], answer["remove"]) == (True, [])
 
     Membership.objects.all_tenants().filter(pk=loses.member.pk).update(status="suspended")
     cheats = [member(keeps, "host"), member(stranger, "host")]
@@ -130,7 +131,7 @@ def test_recheck_queries_do_not_grow(
         members.append(
             {"id": str(make_student().member.public_id), "role": "student", "stay": stay}
         )
-    with django_assert_max_num_queries(16):
+    with django_assert_max_num_queries(17):
         assert recheck(client, lc["id"], members).json()["remove"] == []
 
 

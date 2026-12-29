@@ -216,7 +216,7 @@ def test_a_service_without_stays_still_works(room, make_student):
     student = make_student()
     message = {"id": str(student.member.public_id), "role": "student"}
     res = room._post("recheck", {"room": room.id, "members": [message]})
-    assert res.json() == {"open": True, "remove": []}
+    assert (res.json()["open"], res.json()["remove"]) == (True, [])
 
 
 def test_bad_stays_are_refused(room, make_student):

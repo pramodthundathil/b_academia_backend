@@ -124,6 +124,7 @@ class LiveClassEvent(TenantOwnedModel):
         SCREEN_STOPPED = "screen_stopped", "Stopped sharing the screen"
         REMOVED = "removed", "Removed"
         CHAT = "chat", "Chat message"
+        TIME_EXTENDED = "time_extended", "Added time"
 
     live_class = models.ForeignKey(
         "live.LiveClass", on_delete=models.CASCADE, related_name="events"

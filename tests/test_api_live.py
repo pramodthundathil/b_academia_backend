@@ -247,7 +247,8 @@ def test_recording_attendance_and_usage_saved_on_live_class_end(
             "stay": Stay(**stay, member=str(s1.member.public_id), seconds=60),
         }
     ]
-    assert native.recheck(lc["id"], here) == {"open": True, "remove": []}
+    answer = native.recheck(lc["id"], here)
+    assert (answer["open"], answer["remove"]) == (True, [])
 
     # Student 1 was there for the whole class of one minute
     LiveClass.objects.all_tenants().update(started_at=now)

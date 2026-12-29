@@ -121,6 +121,32 @@ def stop_native_recording(room: str, recording: str) -> None:
     native.stop_recording(room, recording)
 
 
+@shared_task(
+    autoretry_for=(OSError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 3},
+    ignore_result=True,
+)
+def tell_native_room_end(live_class_id: int) -> None:
+    """The teacher added time. If this fails, the room learns it at its next access check."""
+    from common.context import tenant_context
+    from live import native
+    from liveclass.duration import times
+
+    lc = LiveClass.objects.all_tenants().get(pk=live_class_id)
+    if lc.status == LiveClass.Status.LIVE:
+        with tenant_context(lc.academy_id):
+            native.set_end(lc, times(lc))
+
+
+@shared_task
+def end_overdue_live_classes() -> int:
+    """Every minute: end classes whose time is up, if the realtime service did not."""
+    from liveclass.duration import end_overdue_classes
+
+    return end_overdue_classes()
+
+
 @shared_task
 def clear_old_live_events() -> int:
     """Daily: chat and events are kept for LIVE_EVENT_DAYS."""

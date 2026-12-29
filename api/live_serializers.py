@@ -21,7 +21,7 @@ class LiveClassInput(serializers.Serializer):
     title = serializers.CharField(max_length=150)
     description = RichTextField()
     scheduled_at = serializers.DateTimeField()
-    duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=60)
+    duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=40)
     max_participants = serializers.IntegerField(min_value=2, max_value=101, default=101)
     recording_enabled = serializers.BooleanField(default=True)
 

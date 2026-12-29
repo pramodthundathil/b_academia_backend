@@ -31,7 +31,7 @@ class LiveClass(TenantOwnedModel):
     description = models.TextField(blank=True)
     scheduled_at = models.DateTimeField()
     duration_minutes = models.PositiveSmallIntegerField(
-        default=60, validators=[MinValueValidator(1), MaxValueValidator(600)]
+        default=40, validators=[MinValueValidator(1), MaxValueValidator(600)]
     )
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.SCHEDULED)
     host = models.ForeignKey(

@@ -227,6 +227,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "live.tasks.process_live_class_reminders",
         "schedule": 60.0,
     },
+    "end-overdue-live-classes": {
+        "task": "live.tasks.end_overdue_live_classes",
+        "schedule": 60.0,
+    },
     "clear-old-live-events": {
         "task": "live.tasks.clear_old_live_events",
         "schedule": crontab(hour=1, minute=0),
@@ -243,6 +247,9 @@ LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080")
 # How long chat and other events of live classes are kept.
 LIVE_EVENT_DAYS = int(os.environ.get("LIVE_EVENT_DAYS", "90"))
 LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "6"))
+# A teacher may add this many minutes to a running class, this many times.
+LIVE_EXTEND_MINUTES = int(os.environ.get("LIVE_EXTEND_MINUTES", "10"))
+LIVE_MAX_EXTENSIONS = int(os.environ.get("LIVE_MAX_EXTENSIONS", "2"))
 
 # --- Email ----------------------------------------------------------------
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")

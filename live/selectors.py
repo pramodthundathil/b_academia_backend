@@ -1,6 +1,8 @@
 from collections import defaultdict
+from datetime import timedelta
 
-from django.db.models import Count, Q
+from django.db.models import Case, Count, Q, Value, When
+from django.utils import timezone
 
 from courses.models import Course, Lesson, Material
 from courses.selectors import courses_for
@@ -12,6 +14,8 @@ from progress.selectors import REQUIRED, course_tree, lessons_by_id
 
 # Newest added first. Ids only go up, so the primary key index does the sorting.
 NEWEST_FIRST = "-id"
+# A class not started this long after its time is no longer shown as coming.
+LATE = timedelta(hours=3)
 
 
 def live_classes_for(membership):
@@ -59,6 +63,57 @@ def student_live_classes(enrollment: Enrollment):
     if allowed is not None:
         qs = qs.filter(lesson__subject_id__in=allowed)
     return qs
+
+
+def for_topic(live_classes, topic_id):
+    """The classes of a topic, and those given for the whole of its lesson."""
+    return live_classes.filter(
+        Q(topic__public_id=topic_id) | Q(topic=None, lesson__topics__public_id=topic_id)
+    )
+
+
+def to_join_or_watch(live_classes):
+    """Classes a student can still use: running now, then coming, then recorded."""
+    return live_classes.filter(
+        Q(status=LiveClass.Status.LIVE)
+        | Q(status=LiveClass.Status.SCHEDULED, scheduled_at__gte=timezone.now() - LATE)
+        | Q(status=LiveClass.Status.ENDED, recording__ready=True)
+    ).order_by(
+        Case(
+            When(status=LiveClass.Status.LIVE, then=Value(0)),
+            When(status=LiveClass.Status.SCHEDULED, then=Value(1)),
+            default=Value(2),
+        ),
+        "-scheduled_at",
+        "-id",
+    )
+
+
+def upcoming(live_classes):
+    """Running now, then the soonest. Those whose time passed without a start come last."""
+    soon = Q(status=LiveClass.Status.SCHEDULED, scheduled_at__gte=timezone.now() - LATE)
+    return live_classes.filter(
+        status__in=[LiveClass.Status.LIVE, LiveClass.Status.SCHEDULED]
+    ).order_by(
+        Case(
+            When(status=LiveClass.Status.LIVE, then=Value(0)),
+            When(soon, then=Value(1)),
+            default=Value(2),
+        ),
+        "scheduled_at",
+        "id",
+    )
+
+
+def history(live_classes):
+    """Over, with or without a recording. Latest first."""
+    return live_classes.filter(
+        status__in=[LiveClass.Status.ENDED, LiveClass.Status.CANCELLED]
+    ).order_by("-scheduled_at", "-id")
+
+
+# What a student can ask to see with ?show=
+SHOWN = {"open": to_join_or_watch, "upcoming": upcoming, "history": history}
 
 
 def student_live_access(

@@ -15,11 +15,13 @@ from django.conf import settings
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from common.background import run_in_background
 from common.context import tenant_context
 from common.exceptions import BusinessError
 from courses.selectors import courses_for
 from live import selectors
 from live.models import LiveClass
+from live.tasks import end_overdue_live_classes
 from liveclass.models import LiveClassEvent, RoomConnection
 from rbac.models import Membership
 from rbac.selectors import role_permissions
@@ -49,6 +51,12 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
             if live_class.status == LiveClass.Status.SCHEDULED
             else "This live class has ended."
         )
+    from liveclass.duration import times
+
+    clock = times(live_class)
+    if timezone.now() >= clock["ends_at"]:
+        run_in_background(end_overdue_live_classes)
+        raise BusinessError("The time of this live class is over.")
     now = int(time.time())
     ticket = jwt.encode(
         {
@@ -61,6 +69,7 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
             "name": membership.user.full_name,
             "role": role,
             "max": room_limit(live_class),
+            "end": _milliseconds(clock["ends_at"]),
         },
         settings.LIVE_REALTIME_SECRET,
         algorithm="HS256",
@@ -73,7 +82,12 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
         "started_at": live_class.started_at,
         "duration_minutes": live_class.duration_minutes,
         "server_time": timezone.now(),
+        **clock,
     }
+
+
+def _milliseconds(moment) -> int:
+    return int(moment.timestamp() * 1000)
 
 
 def sign(method: str, path: str, body: bytes, timestamp: str) -> str:
@@ -99,6 +113,13 @@ def close_room(room: str) -> None:
 
 def remove_member(room: str, member: str) -> None:
     _tell_service(f"/internal/rooms/{room}/remove", {"member": member})
+
+
+def set_end(live_class: LiveClass, clock: dict) -> None:
+    _tell_service(
+        f"/internal/rooms/{live_class.public_id}/time",
+        {"end": _milliseconds(clock["ends_at"]), "extensions_left": clock["extensions_left"]},
+    )
 
 
 def start_recording(room: str, recording: str) -> None:
@@ -213,7 +234,9 @@ def recheck(room: str, members: list[dict]) -> dict:
     )
     if live_class is None or live_class.academy.status == "cancelled":
         return {"open": False, "remove": []}
+    from live.services import end_if_time_is_up
     from liveclass.attendance import record_stays
+    from liveclass.duration import ends_at
     from liveclass.services import participants_of, register
 
     with tenant_context(live_class.academy_id):
@@ -242,7 +265,14 @@ def recheck(room: str, members: list[dict]) -> dict:
         if stays or not members:
             people = participants_of(live_class, {s.member for s in stays})
             record_stays(live_class, stays, people, everyone=True)
-    return {"open": True, "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]]}
+        end = ends_at(live_class)
+        if timezone.now() >= end and end_if_time_is_up(live_class):
+            return {"open": False, "remove": []}
+    return {
+        "open": True,
+        "remove": [m["id"] for m in members if m["id"] not in allowed[m["role"]]],
+        "end": _milliseconds(end),
+    }
 
 
 def parse_recheck(raw: bytes) -> tuple[str, list[dict]]:

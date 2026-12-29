@@ -16,6 +16,7 @@ from live import native, selectors
 from live.models import LiveClass
 from live.tasks import close_native_room, format_when, send_live_class_emails
 from liveclass.attendance import close_class
+from liveclass.duration import ends_at, real_end
 from liveclass.recordings import recording_stopped
 from liveclass.selectors import removed_from
 from notifications.models import Notification
@@ -112,7 +113,7 @@ def schedule_live_class(
     title: str,
     description: str = "",
     scheduled_at,
-    duration_minutes: int = 60,
+    duration_minutes: int = 40,
     max_participants: int = 101,
     recording_enabled: bool = True,
 ) -> LiveClass:
@@ -163,6 +164,11 @@ def update_live_class(live_class: LiveClass, *, actor, **data) -> LiveClass:
         new_lesson, new_topic = _resolve_lesson_topic(lc.course, new_lesson, new_topic)
         lc.lesson = new_lesson
         lc.topic = new_topic
+    if (
+        lc.status == LiveClass.Status.LIVE
+        and data.get("duration_minutes", lc.duration_minutes) != lc.duration_minutes
+    ):
+        raise BusinessError("The duration is fixed while the class runs. Add time in the class.")
     old_scheduled_at = lc.scheduled_at
     for key, value in data.items():
         setattr(lc, key, value)
@@ -194,8 +200,13 @@ def start_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     return lc
 
 
+def end_if_time_is_up(live_class: LiveClass) -> bool:
+    lc = end_live_class(live_class, actor=None, only_if_due=True)
+    return lc.status == LiveClass.Status.ENDED
+
+
 @transaction.atomic
-def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
+def end_live_class(live_class: LiveClass, *, actor, only_if_due: bool = False) -> LiveClass:
     lc = (
         LiveClass.objects.select_for_update(of=("self",))
         .select_related("academy")
@@ -206,6 +217,10 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     if lc.status != LiveClass.Status.LIVE:
         raise BusinessError("Only a live session that is running can be ended.")
     now = timezone.now()
+    if only_if_due:  # asked again now that the class is locked: the teacher may have added time
+        if now < ends_at(lc):
+            return lc
+        now = real_end(lc, now)
     lc.status = LiveClass.Status.ENDED
     lc.ended_at = now
     lc.save(update_fields=["status", "ended_at", "updated_at"])
@@ -227,6 +242,7 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
         actor=actor,
         academy=lc.academy,
         after={"duration_minutes": minutes},
+        reason="The class time was over." if only_if_due else "",
     )
     transaction.on_commit(lambda room=str(lc.public_id): run_in_background(close_native_room, room))
     return lc

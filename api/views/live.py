@@ -37,7 +37,7 @@ from enrollments.selectors import accessible_subject_ids
 from live import native, selectors, services
 from live.models import LiveAttendance, LiveClass
 from live.tasks import live_class_url
-from liveclass import recordings
+from liveclass import duration, recordings
 from liveclass import selectors as room_selectors
 from liveclass import services as room_services
 from liveclass.models import ClassRecording
@@ -54,6 +54,7 @@ class LiveClassViewSet(TenantViewSet):
         "destroy": "live.cancel",
         "start": "live.host",
         "end": "live.host",
+        "extend": "live.host",
         "cancel": "live.cancel",
         "join": "live.host",
         "attendance": "live.attendance_view",
@@ -144,6 +145,11 @@ class LiveClassViewSet(TenantViewSet):
         lc = services.end_live_class(self.get_object(), actor=request.user)
         lc = self.get_queryset().get(pk=lc.pk)
         return Response(self._out(lc).data)
+
+    @action(detail=True, methods=["post"])
+    def extend(self, request, public_id):
+        """A few more minutes for a running class."""
+        return Response(duration.extend(self.get_object(), actor=request.user))
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, public_id):
@@ -239,13 +245,19 @@ class LiveClassViewSet(TenantViewSet):
         )
 
 
+def _uuid(request, name):
+    if value := request.query_params.get(name):
+        return serializers.UUIDField().run_validation(value)
+
+
 def _message_id(request):
-    if before := request.query_params.get("before"):
-        return serializers.UUIDField().run_validation(before)
+    return _uuid(request, "before")
 
 
 def _in_order(live_classes, request):
-    """Newest added first. Short previews of coming classes ask for the schedule order."""
+    """Newest added first, unless a student asks for one part of the list, or for the schedule."""
+    if pick := selectors.SHOWN.get(request.query_params.get("show", "")):
+        return pick(live_classes)
     if request.query_params.get("ordering") == "-scheduled":
         return live_classes.order_by("-scheduled_at", "-id")
     return live_classes.order_by(selectors.NEWEST_FIRST)
@@ -410,6 +422,10 @@ class MyCourseLiveClassesView(APIView):
             qs = qs.filter(lesson__public_id=lesson)
         if topic := request.query_params.get("topic"):
             qs = qs.filter(topic__public_id=topic)
+        if subject := _uuid(request, "subject"):
+            qs = qs.filter(lesson__subject__public_id=subject)
+        if topic := _uuid(request, "for_topic"):
+            qs = selectors.for_topic(qs, topic)
         if status := request.query_params.get("status"):
             qs = qs.filter(status=status)
         qs = _in_order(qs, request)

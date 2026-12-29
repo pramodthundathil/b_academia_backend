@@ -202,7 +202,7 @@ def test_long_lists_use_an_index(room):
 def test_the_class_can_lower_the_limit_but_not_raise_it(trainer, room, settings):
     lc = room.live_class
     assert (lc.recording_enabled, lc.max_participants) == (True, 101)
-    lc.status = LiveClass.Status.LIVE
+    lc.status, lc.started_at = LiveClass.Status.LIVE, timezone.now()
     settings.LIVE_MAX_PARTICIPANTS = 6
 
     def limit(people):
