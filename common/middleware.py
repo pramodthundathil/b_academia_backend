@@ -1,4 +1,5 @@
 import time
+from ipaddress import ip_address
 
 from django.conf import settings
 from django.contrib.auth import logout
@@ -7,10 +8,32 @@ from common.context import clean_tenant_context, request_meta_context
 
 CSP = (
     "default-src 'self'; img-src 'self' data:; object-src 'none'; "
-    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
-    f"script-src 'self' https://{settings.JITSI_DOMAIN}; "
-    f"frame-src 'self' https://{settings.JITSI_DOMAIN}"
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 )
+
+
+def is_ip(address: str) -> bool:
+    try:
+        ip_address(address)
+    except ValueError:
+        return False
+    return True
+
+
+class VisitorAddressMiddleware:
+    """Behind our proxy, REMOTE_ADDR is the proxy. Puts the visitor's address there instead.
+
+    Only the last address in the header is the proxy's own; a visitor can invent the others.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        address = request.META.get("HTTP_X_FORWARDED_FOR", "").rsplit(",", 1)[-1].strip()
+        if is_ip(address):
+            request.META["REMOTE_ADDR"] = address
+        return self.get_response(request)
 
 
 class RequestMetaMiddleware:

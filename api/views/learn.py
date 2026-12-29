@@ -1,5 +1,6 @@
 """What a student sees: their own courses, and the topics inside them."""
 
+from django.conf import settings
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
@@ -107,7 +108,7 @@ class MyCourseView(APIView):
             for t in lesson["topics"]
         ]
         items = (
-            selectors.materials(course=course)
+            selectors.published_materials(course=course)
             .filter(Q(topic__isnull=True) | Q(topic__public_id__in=open_topic_ids))
             .exclude(kind=Material.Kind.RECORDING)
             .order_by("created_at", "id")[:500]
@@ -125,6 +126,16 @@ class MyCourseView(APIView):
         )
 
 
+def reading(row: MaterialProgress) -> dict:
+    return {
+        "percent": row.percent,
+        "position": row.position,
+        "completed": row.completed_at is not None,
+        "reading_seconds": row.reading_seconds,
+        "bookmarked": row.bookmarked,
+    }
+
+
 class MyTopicView(APIView):
     required = {"get": ANY_MEMBER}
 
@@ -136,16 +147,9 @@ class MyTopicView(APIView):
         topic = get_object_or_404(mine, public_id=topic_id)
         check_subject_access(enrollment, topic.lesson.subject_id)
         _check_unlocked(enrollment, topic.public_id)
-        data = topic_detail(topic, request.membership)
+        data = topic_detail(topic, request.membership, selectors.published_materials)
         seen = {
-            str(row.material.public_id): {
-                "percent": row.percent,
-                "position": row.position,
-                "ranges": row.ranges,
-                "completed": row.completed_at is not None,
-                "reading_seconds": row.reading_seconds,
-                "bookmarked": row.bookmarked,
-            }
+            str(row.material.public_id): {"ranges": row.ranges, **reading(row)}
             for row in MaterialProgress.objects.filter(
                 enrollment=enrollment, material__topic=topic
             ).select_related("material")
@@ -166,16 +170,32 @@ class MyHistoryView(APIView):
 
 
 def _open_material(request, material_id) -> tuple[Enrollment, Material]:
-    material = get_object_or_404(
-        Material.objects.select_related("course", "topic__lesson__subject"),
-        public_id=material_id,
-        ready=True,
-    )
+    found = selectors.published_materials().select_related("topic__lesson__subject")
+    material = get_object_or_404(found, public_id=material_id)
     enrollment = open_course(request, material.course.public_id)
     if material.topic:
         check_subject_access(enrollment, material.topic.lesson.subject_id)
         _check_unlocked(enrollment, material.topic.public_id)
     return enrollment, material
+
+
+class MyMaterialView(APIView):
+    """One file, with a new link to it."""
+
+    required = {"get": ANY_MEMBER}
+
+    def get(self, request, material_id):
+        enrollment, material = _open_material(request, material_id)
+        row = MaterialProgress.objects.filter(enrollment=enrollment, material=material).first()
+        context = {"membership": request.membership}
+        return Response(
+            {
+                **MaterialSerializer(material, context=context).data,
+                "progress": {"ranges": row.ranges, **reading(row)} if row else None,
+                # Our book reader, for inside the mobile app.
+                "app_url": f"{settings.WEB_URL}/app/books/{material.public_id}",
+            }
+        )
 
 
 class OpenedView(APIView):
@@ -205,13 +225,7 @@ class ReadingView(APIView):
         s = ReadingInput(data=request.data)
         s.is_valid(raise_exception=True)
         row = record_reading(*_open_material(request, material_id), **s.validated_data)
-        return Response(
-            {
-                "reading_seconds": row.reading_seconds,
-                "bookmarked": row.bookmarked,
-                "completed": row.completed_at is not None,
-            }
-        )
+        return Response(reading(row))
 
 
 def _my_enrollment(request, enrollment_id) -> Enrollment:

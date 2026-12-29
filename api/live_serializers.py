@@ -1,9 +1,16 @@
 from rest_framework import serializers
 
 from api.serializers import IdMixin, MaterialSerializer, RichTextField, TenantField
-from courses.models import Course, Lesson, Topic
-from live import selectors
+from courses.models import Course, Lesson, Material, Topic
+from enrollments.models import Enrollment
+from live import native, selectors
 from live.models import LiveAttendance, LiveClass
+from liveclass.models import (
+    AttendanceSession,
+    ClassRecording,
+    LiveClassEvent,
+    LiveClassParticipant,
+)
 from notifications.models import Notification
 
 
@@ -14,10 +21,9 @@ class LiveClassInput(serializers.Serializer):
     title = serializers.CharField(max_length=150)
     description = RichTextField()
     scheduled_at = serializers.DateTimeField()
-    duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=60)
-    meeting_url = serializers.URLField(
-        max_length=1000, required=False, allow_blank=True, default=""
-    )
+    duration_minutes = serializers.IntegerField(min_value=1, max_value=600, default=40)
+    max_participants = serializers.IntegerField(min_value=2, max_value=101, default=101)
+    recording_enabled = serializers.BooleanField(default=True)
 
     def validate(self, data):
         topic = data.get("topic")
@@ -50,7 +56,8 @@ class LiveClassEdit(serializers.Serializer):
     description = RichTextField()
     scheduled_at = serializers.DateTimeField(required=False)
     duration_minutes = serializers.IntegerField(min_value=1, max_value=600, required=False)
-    meeting_url = serializers.URLField(max_length=1000, required=False, allow_blank=True)
+    max_participants = serializers.IntegerField(min_value=2, max_value=101, required=False)
+    recording_enabled = serializers.BooleanField(required=False)
 
 
 class LiveRecordingInput(serializers.Serializer):
@@ -71,6 +78,8 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
     topic_title = serializers.CharField(source="topic.title", default="", read_only=True)
     host_name = serializers.CharField(source="host.full_name", default="", read_only=True)
     attended_count = serializers.IntegerField(read_only=True, default=0)
+    present_count = serializers.IntegerField(read_only=True, default=0)
+    room_limit = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
 
     class Meta:
@@ -91,22 +100,115 @@ class LiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "duration_minutes",
             "status",
             "host_name",
+            "max_participants",
+            "room_limit",
+            "recording_enabled",
             "room_name",
-            "jitsi_domain",
-            "meeting_url",
             "started_at",
             "ended_at",
             "cancelled_at",
             "attended_count",
+            "present_count",
             "recording",
             "created_at",
         ]
         read_only_fields = fields
 
+    def get_room_limit(self, obj) -> int:
+        return native.room_limit(obj)
+
     def get_recording(self, obj):
         if not obj.recording or not obj.recording.ready:
             return None
         return MaterialSerializer(obj.recording, context=self.context).data
+
+
+class ParticipantSerializer(IdMixin, serializers.ModelSerializer):
+    member = serializers.UUIDField(source="membership.public_id", read_only=True)
+    name = serializers.CharField(source="membership.user.full_name", read_only=True)
+    first_seen_at = serializers.DateTimeField(source="created_at", read_only=True)
+    removed_by = serializers.CharField(source="removed_by.full_name", default="", read_only=True)
+
+    class Meta:
+        model = LiveClassParticipant
+        fields = ["id", "member", "name", "role", "first_seen_at", "removed_at", "removed_by"]
+        read_only_fields = fields
+
+
+class _StudentRow(IdMixin, serializers.ModelSerializer):
+    """A student of a course. `id` is the enrolment."""
+
+    student_id = serializers.UUIDField(source="student.public_id", read_only=True)
+    student = serializers.CharField(source="student.user.full_name", read_only=True)
+    student_email = serializers.CharField(source="student.user.email", read_only=True)
+    duration_seconds = serializers.IntegerField(source="seconds", read_only=True)
+
+
+class AttendanceSerializer(_StudentRow):
+    enrollment_id = serializers.UUIDField(source="public_id", read_only=True)
+    status = serializers.CharField(source="result", read_only=True)
+    joined_at = serializers.DateTimeField(read_only=True)
+    left_at = serializers.DateTimeField(read_only=True)
+    stays = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Enrollment
+        fields = [
+            "id", "enrollment_id", "student_id", "student", "student_email", "status",
+            "joined_at", "left_at", "duration_seconds", "stays",
+        ]  # fmt: skip
+
+
+class StaySerializer(IdMixin, serializers.ModelSerializer):
+    class Meta:
+        model = AttendanceSession
+        fields = ["id", "joined_at", "left_at", "duration_seconds"]
+
+
+class CourseAttendanceSerializer(_StudentRow):
+    present = serializers.IntegerField(read_only=True)
+    left_early = serializers.IntegerField(read_only=True)
+    missed = serializers.SerializerMethodField()
+    last_joined_at = serializers.DateTimeField(source="last_joined", read_only=True)
+
+    class Meta:
+        model = Enrollment
+        fields = [
+            "id", "student_id", "student", "student_email", "present", "left_early", "missed",
+            "duration_seconds", "last_joined_at",
+        ]  # fmt: skip
+
+    def get_missed(self, obj) -> int:
+        return max(0, self.context["held"][obj.pk] - obj.present - obj.left_early)
+
+
+class ChatSerializer(IdMixin, serializers.ModelSerializer):
+    """The same shape as a message in the room."""
+
+    name = serializers.CharField(
+        source="participant.membership.user.full_name", default="", read_only=True
+    )
+    role = serializers.CharField(source="participant.role", default="", read_only=True)
+    text = serializers.CharField(source="data.text", read_only=True)
+    at = serializers.DateTimeField(source="occurred_at", read_only=True)
+
+    class Meta:
+        model = LiveClassEvent
+        fields = ["id", "name", "role", "text", "at"]
+        read_only_fields = fields
+
+
+class ClassRecordingSerializer(IdMixin, serializers.ModelSerializer):
+    started_by = serializers.CharField(source="started_by.full_name", default="", read_only=True)
+    material = serializers.UUIDField(source="material.public_id", default=None, read_only=True)
+
+    class Meta:
+        model = ClassRecording
+        fields = [
+            "id", "status", "started_by", "started_at", "stopped_at", "completed_at",
+            "duration_seconds", "file_size", "error", "material",
+        ]  # fmt: skip
+        read_only_fields = fields
 
 
 class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
@@ -126,7 +228,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
     lock_reason = serializers.SerializerMethodField()
     can_join = serializers.SerializerMethodField()
     room_name = serializers.SerializerMethodField()
-    meeting_url = serializers.SerializerMethodField()
     recording = serializers.SerializerMethodField()
     attendance = serializers.SerializerMethodField()
 
@@ -155,7 +256,6 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
             "lock_reason",
             "can_join",
             "room_name",
-            "meeting_url",
             "recording",
             "attendance",
         ]
@@ -179,17 +279,21 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
         return self._access(obj)[1]
 
     def get_can_join(self, obj) -> bool:
-        return self._access(obj)[0] and obj.status == LiveClass.Status.LIVE
+        return (
+            self._access(obj)[0]
+            and obj.status == LiveClass.Status.LIVE
+            and obj.pk not in self.context["removed"]
+        )
 
     def get_room_name(self, obj) -> str:
         return obj.room_name if self._access(obj)[0] else ""
 
-    def get_meeting_url(self, obj) -> str:
-        return obj.meeting_url if self._access(obj)[0] else ""
-
     def get_recording(self, obj):
-        if not self._access(obj)[0] or not obj.recording or not obj.recording.ready:
+        video = obj.recording
+        if not self._access(obj)[0] or not video or not video.ready:
             return None
+        if video.status != Material.Status.PUBLISHED:
+            return None  # hidden by the teacher
         ctx = {"membership": self.context["membership"]}
         return MaterialSerializer(obj.recording, context=ctx).data
 

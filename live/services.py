@@ -1,7 +1,6 @@
 import secrets
 from datetime import timedelta
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
@@ -13,16 +12,19 @@ from common.exceptions import BusinessError
 from courses import services as course_services
 from courses.models import Course, Lesson, Material, Topic
 from enrollments.models import Enrollment
-from live import selectors
-from live.models import LiveAttendance, LiveClass
-from live.tasks import format_when, send_live_class_emails
+from live import native, selectors
+from live.models import LiveClass
+from live.tasks import close_native_room, format_when, send_live_class_emails
+from liveclass.attendance import close_class
+from liveclass.duration import ends_at, real_end
+from liveclass.recordings import recording_stopped
+from liveclass.selectors import removed_from
 from notifications.models import Notification
 from notifications.services import notify_members
 from tenants.models import UsageCounter
 from tenants.services import check_limit
 
 REMINDER_LEAD = timedelta(minutes=10)
-HEARTBEAT_CAP_SECONDS = 120
 
 
 def _room_name(academy) -> str:
@@ -111,13 +113,11 @@ def schedule_live_class(
     title: str,
     description: str = "",
     scheduled_at,
-    duration_minutes: int = 60,
-    meeting_url: str = "",
+    duration_minutes: int = 40,
+    max_participants: int = 101,
+    recording_enabled: bool = True,
 ) -> LiveClass:
     lesson, topic = _resolve_lesson_topic(course, lesson, topic)
-    domain = settings.JITSI_DOMAIN
-    room = _room_name(course.academy)
-    url = meeting_url.strip() or f"https://{domain}/{room}"
     live_class = LiveClass.objects.create(
         academy=course.academy,
         course=course,
@@ -127,11 +127,11 @@ def schedule_live_class(
         description=description,
         scheduled_at=scheduled_at,
         duration_minutes=duration_minutes,
+        max_participants=max_participants,
+        recording_enabled=recording_enabled,
         host=actor,
         created_by=actor,
-        room_name=room,
-        jitsi_domain=domain,
-        meeting_url=url,
+        room_name=_room_name(course.academy),
     )
     audit.record(
         "live_class.scheduled",
@@ -164,6 +164,11 @@ def update_live_class(live_class: LiveClass, *, actor, **data) -> LiveClass:
         new_lesson, new_topic = _resolve_lesson_topic(lc.course, new_lesson, new_topic)
         lc.lesson = new_lesson
         lc.topic = new_topic
+    if (
+        lc.status == LiveClass.Status.LIVE
+        and data.get("duration_minutes", lc.duration_minutes) != lc.duration_minutes
+    ):
+        raise BusinessError("The duration is fixed while the class runs. Add time in the class.")
     old_scheduled_at = lc.scheduled_at
     for key, value in data.items():
         setattr(lc, key, value)
@@ -195,22 +200,13 @@ def start_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     return lc
 
 
-def _attendance_status(live_class: LiveClass, duration_seconds: int) -> str:
-    actual = (
-        int((live_class.ended_at - live_class.started_at).total_seconds())
-        if live_class.ended_at and live_class.started_at
-        else live_class.duration_minutes * 60
-    )
-    threshold = min(max(30, actual // 2), max(30, live_class.duration_minutes * 30))
-    return (
-        LiveAttendance.Status.PRESENT
-        if duration_seconds >= threshold
-        else LiveAttendance.Status.LEFT_EARLY
-    )
+def end_if_time_is_up(live_class: LiveClass) -> bool:
+    lc = end_live_class(live_class, actor=None, only_if_due=True)
+    return lc.status == LiveClass.Status.ENDED
 
 
 @transaction.atomic
-def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
+def end_live_class(live_class: LiveClass, *, actor, only_if_due: bool = False) -> LiveClass:
     lc = (
         LiveClass.objects.select_for_update(of=("self",))
         .select_related("academy")
@@ -221,21 +217,16 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     if lc.status != LiveClass.Status.LIVE:
         raise BusinessError("Only a live session that is running can be ended.")
     now = timezone.now()
+    if only_if_due:  # asked again now that the class is locked: the teacher may have added time
+        if now < ends_at(lc):
+            return lc
+        now = real_end(lc, now)
     lc.status = LiveClass.Status.ENDED
     lc.ended_at = now
     lc.save(update_fields=["status", "ended_at", "updated_at"])
 
-    open_rows = list(LiveAttendance.objects.select_for_update().filter(live_class=lc))
-    for row in open_rows:
-        if row.left_at is None:
-            delta = max(0, int((now - row.last_seen_at).total_seconds()))
-            row.duration_seconds += min(delta, HEARTBEAT_CAP_SECONDS)
-            row.left_at = now
-            row.last_seen_at = now
-        row.status = _attendance_status(lc, row.duration_seconds)
-        row.save(
-            update_fields=["duration_seconds", "left_at", "last_seen_at", "status", "updated_at"]
-        )
+    close_class(lc)
+    recording_stopped(lc, now)  # closing the room ends it
 
     minutes = max(1, round((now - (lc.started_at or now)).total_seconds() / 60))
     period = now.strftime("%Y-%m")
@@ -251,7 +242,9 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
         actor=actor,
         academy=lc.academy,
         after={"duration_minutes": minutes},
+        reason="The class time was over." if only_if_due else "",
     )
+    transaction.on_commit(lambda room=str(lc.public_id): run_in_background(close_native_room, room))
     return lc
 
 
@@ -279,77 +272,17 @@ def _require_student_access(live_class: LiveClass, enrollment: Enrollment) -> No
         raise PermissionDenied(reason, code)
 
 
-@transaction.atomic
-def join_live_class(live_class: LiveClass, enrollment: Enrollment) -> LiveAttendance:
+def check_student(live_class: LiveClass, enrollment: Enrollment) -> None:
+    """May this student be in the room?"""
     _require_student_access(live_class, enrollment)
-    if live_class.status == LiveClass.Status.SCHEDULED:
-        raise BusinessError("This live class has not started yet.")
-    if live_class.status in (LiveClass.Status.ENDED, LiveClass.Status.CANCELLED):
-        raise BusinessError("This live class has ended.")
-    now = timezone.now()
-    row, created = LiveAttendance.objects.get_or_create(
-        live_class=live_class,
-        enrollment=enrollment,
-        defaults={
-            "academy_id": live_class.academy_id,
-            "status": LiveAttendance.Status.JOINED,
-            "joined_at": now,
-            "last_seen_at": now,
-        },
-    )
-    if not created:
-        row.status = LiveAttendance.Status.JOINED
-        row.last_seen_at = now
-        row.left_at = None
-        row.save(update_fields=["status", "last_seen_at", "left_at", "updated_at"])
-    return row
+    if removed_from(enrollment.student, [live_class]):
+        raise PermissionDenied("The teacher removed you from this class.", "removed_from_class")
 
 
-@transaction.atomic
-def heartbeat_live_class(live_class: LiveClass, enrollment: Enrollment) -> LiveAttendance:
-    _require_student_access(live_class, enrollment)
-    if live_class.status != LiveClass.Status.LIVE:
-        raise BusinessError("This live class is not live now.")
-    now = timezone.now()
-    row = (
-        LiveAttendance.objects.select_for_update()
-        .filter(live_class=live_class, enrollment=enrollment)
-        .first()
-    )
-    if row is None:
-        return join_live_class(live_class, enrollment)
-    if row.left_at is None:
-        delta = max(0, int((now - row.last_seen_at).total_seconds()))
-        row.duration_seconds += min(delta, HEARTBEAT_CAP_SECONDS)
-    row.status = LiveAttendance.Status.JOINED
-    row.last_seen_at = now
-    row.left_at = None
-    row.save(update_fields=["duration_seconds", "status", "last_seen_at", "left_at", "updated_at"])
-    return row
-
-
-@transaction.atomic
-def leave_live_class(live_class: LiveClass, enrollment: Enrollment) -> LiveAttendance | None:
-    row = (
-        LiveAttendance.objects.select_for_update()
-        .filter(live_class=live_class, enrollment=enrollment)
-        .first()
-    )
-    if row is None:
-        return None
-    now = timezone.now()
-    if row.left_at is None:
-        delta = max(0, int((now - row.last_seen_at).total_seconds()))
-        row.duration_seconds += min(delta, HEARTBEAT_CAP_SECONDS)
-        row.left_at = now
-        row.last_seen_at = now
-    row.status = (
-        _attendance_status(live_class, row.duration_seconds)
-        if live_class.status == LiveClass.Status.ENDED
-        else LiveAttendance.Status.PRESENT
-    )
-    row.save(update_fields=["duration_seconds", "left_at", "last_seen_at", "status", "updated_at"])
-    return row
+def enter_room(live_class: LiveClass, enrollment: Enrollment) -> dict:
+    """Entering is not attendance: only being connected to the room counts."""
+    check_student(live_class, enrollment)
+    return native.room_access(live_class, enrollment.student, role=native.STUDENT)
 
 
 @transaction.atomic

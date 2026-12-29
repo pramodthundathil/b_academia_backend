@@ -20,10 +20,11 @@ class MaterialProgress(TenantOwnedModel):
     )
     last_seen_at = models.DateTimeField(default=timezone.now)
     completed_at = models.DateTimeField(null=True, blank=True)
+    # Where to carry on from: seconds into a recording, or the page of a book.
+    position = models.FloatField(default=0)
+    percent = models.PositiveSmallIntegerField(default=0)  # the most watched or read so far
     # Recordings only.
-    position = models.FloatField(default=0)  # where to carry on from, in seconds
     ranges = models.JSONField(default=list, blank=True)  # parts watched: [[from, to], ...]
-    percent = models.PositiveSmallIntegerField(default=0)
     watched_seconds = models.FloatField(default=0)  # counts replays too
     flagged = models.BooleanField(default=False)  # claimed more time than had passed
     reading_seconds = models.PositiveIntegerField(default=0)

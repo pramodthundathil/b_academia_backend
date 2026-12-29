@@ -31,7 +31,7 @@ class LiveClass(TenantOwnedModel):
     description = models.TextField(blank=True)
     scheduled_at = models.DateTimeField()
     duration_minutes = models.PositiveSmallIntegerField(
-        default=60, validators=[MinValueValidator(1), MaxValueValidator(600)]
+        default=40, validators=[MinValueValidator(1), MaxValueValidator(600)]
     )
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.SCHEDULED)
     host = models.ForeignKey(
@@ -41,8 +41,6 @@ class LiveClass(TenantOwnedModel):
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
     room_name = models.CharField(max_length=120, unique=True)
-    jitsi_domain = models.CharField(max_length=120, blank=True, default="")
-    meeting_url = models.URLField(max_length=1000, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
@@ -52,6 +50,11 @@ class LiveClass(TenantOwnedModel):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="live_classes",
+    )
+    recording_enabled = models.BooleanField(default=True)
+    # People in the room, the teacher included. The server's own limit applies as well.
+    max_participants = models.PositiveSmallIntegerField(
+        default=101, validators=[MinValueValidator(2), MaxValueValidator(101)]
     )
     reminder_sent_at = models.DateTimeField(null=True, blank=True)
 

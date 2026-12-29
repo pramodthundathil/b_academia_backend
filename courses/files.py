@@ -4,23 +4,33 @@ Files sit under MEDIA_ROOT, which has no public address. The only way to read on
 link that expires (docs/02 section 6).
 """
 
+import logging
+import os
 import re
 from pathlib import Path
 
+import pikepdf
 from django.conf import settings
 from django.core import signing
 from django.db import models
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.utils.http import content_disposition_header
 
 from common.exceptions import BusinessError
+
+log = logging.getLogger(__name__)
+# What a damaged PDF can raise, also when it opens but its parts are not what they should be.
+BROKEN_PDF = (pikepdf.PdfError, AttributeError, KeyError, RuntimeError, TypeError, ValueError)
 
 GB = 1024**3
 CHUNK = 8 * 1024 * 1024  # size of one upload piece
 RANGE = 4 * 1024 * 1024  # most bytes sent per video request, so no worker is held for long
 MAX_SIZE = {"recording": 4 * GB, "reference": 200 * 1024 * 1024}
+PDF_END = 64 * 1024  # where every complete PDF says where its index is
+BIG_PDF = 1024 * 1024  # smaller ones open quickly however they are made
 MAX_WORK = 25 * 1024 * 1024  # one file a student hands in
 MAX_WORK_FILES = 10
+MAX_IMAGE = 5 * 1024 * 1024
 LINK_SALT = "file"
 LINK_MAX_AGE = 4 * 60 * 60
 
@@ -68,6 +78,85 @@ def looks_right(name: str, start: bytes) -> bool:
     if ext in VIDEO:
         return start[4:8] in (b"ftyp", b"moov", b"wide", b"mdat", b"free", b"skip")
     return True
+
+
+# How each kind of picture starts.
+IMAGE_START = {
+    "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
+    "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
+    "jpeg": lambda b: b.startswith(b"\xff\xd8\xff"),
+    "webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP",
+}
+
+
+def read_image(upload) -> tuple[str, bytes]:
+    """The name and bytes of a small picture, once it is known to be one."""
+    name = Path(upload.name).name[-200:]
+    is_right = IMAGE_START.get(extension(name))
+    if is_right is None:
+        raise BusinessError("Choose a PNG, JPG or WebP picture.")
+    if not 0 < upload.size <= MAX_IMAGE:
+        raise BusinessError(f"The picture must be smaller than {MAX_IMAGE // 1024**2} MB.")
+    data = upload.read()
+    if not is_right(data):
+        raise BusinessError(f"{name} is damaged, or is not that type of picture.")
+    return name, data
+
+
+def pdf_pages(path: Path, name: str) -> int:
+    """How many pages a PDF has. Refuses one that students could not open."""
+    pages = 0
+    try:
+        # A file that was cut short still opens, with pages or their contents missing.
+        with path.open("rb") as f:
+            f.seek(-min(path.stat().st_size, PDF_END), os.SEEK_END)
+            if b"startxref" not in f.read():
+                raise ValueError("the end is missing")
+        with pikepdf.open(path) as pdf:
+            expected = int(pdf.Root.Pages.get("/Count", 0))
+            if len(pdf.pages) >= expected:
+                pages = len(pdf.pages)
+    except pikepdf.PasswordError as error:
+        raise BusinessError(f"{name} has a password. Remove the password and try again.") from error
+    except BROKEN_PDF as error:
+        log.info("Unreadable PDF: %s", error)
+    if not pages:
+        raise BusinessError(f"{name} is damaged and cannot be read.")
+    return pages
+
+
+def gather_index(path: Path, pages: int) -> int:
+    """Put a large PDF's list of pages in one place, and return the new size. No page changes.
+
+    Many PDFs keep that list in pieces all over the file. The reader would then have to fetch
+    something for every page of the book before it could show the first one.
+    """
+    size = path.stat().st_size
+    if size < BIG_PDF:
+        return size
+    new = path.with_name(f"{path.name}.new")
+    try:
+        with pikepdf.open(path) as pdf:
+            form = pdf.Root.get("/AcroForm")
+            is_signed = form is not None and int(form.get("/SigFlags", 0)) & 1
+            # Rewriting would break a digital signature, or the owner's limits on printing.
+            if is_signed or pdf.is_encrypted:
+                return size
+            pdf.save(
+                new,
+                object_stream_mode=pikepdf.ObjectStreamMode.generate,
+                stream_decode_level=pikepdf.StreamDecodeLevel.none,
+            )
+        with pikepdf.open(new) as pdf:
+            if len(pdf.pages) != pages:
+                return size
+        size = new.stat().st_size
+        new.replace(path)
+    except (*BROKEN_PDF, OSError) as error:
+        log.warning("A PDF was kept as it came, because rewriting it failed: %s", error)
+    finally:
+        new.unlink(missing_ok=True)
+    return size
 
 
 def path_of(material) -> Path:
@@ -125,9 +214,10 @@ def respond(material, request) -> HttpResponse:
         known = {**VIDEO, **IMAGE, **AUDIO}
         content_type = known.get(ext, "application/octet-stream")
     size = path.stat().st_size
+    most = RANGE if kind in ("video", "audio") else size
     wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", ""))
     if wanted and any(wanted.groups()):
-        response = _part(path, size, *wanted.groups(), content_type)
+        response = _part(path, size, *wanted.groups(), content_type, most)
     else:
         response = FileResponse(open(path, "rb"), content_type=content_type)
     attach = "download" in request.GET or not kind
@@ -141,18 +231,31 @@ def respond(material, request) -> HttpResponse:
     return response
 
 
-def _part(path: Path, size: int, first: str, last: str, content_type: str) -> HttpResponse:
-    """One piece of the file. This is what lets people skip around in a video."""
+def _pieces(path: Path, start: int, length: int):
+    with open(path, "rb") as f:
+        f.seek(start)
+        while length > 0 and (data := f.read(min(length, 256 * 1024))):
+            length -= len(data)
+            yield data
+
+
+def _part(path: Path, size: int, first: str, last: str, content_type: str, most: int):
+    """One piece of the file. This is what lets people skip around in a video, and open a large
+    book without downloading all of it. A video player asks again when it gets less than it
+    wanted; the book reader does not, so it always gets everything it asked for."""
     if first:
         start, end = int(first), int(last) if last else size - 1
     else:
         start, end = max(size - int(last), 0), size - 1
-    end = min(end, size - 1, start + RANGE - 1)
+    end = min(end, size - 1, start + most - 1)
     if start > end:
         return HttpResponse(status=416, headers={"Content-Range": f"bytes */{size}"})
-    with open(path, "rb") as f:
-        f.seek(start)
-        data = f.read(end - start + 1)
-    response = HttpResponse(data, status=206, content_type=content_type)
+    length = end - start + 1
+    data = _pieces(path, start, length)
+    if length <= RANGE:
+        response = HttpResponse(b"".join(data), status=206, content_type=content_type)
+    else:
+        response = StreamingHttpResponse(data, status=206, content_type=content_type)
+        response["Content-Length"] = str(length)
     response["Content-Range"] = f"bytes {start}-{end}/{size}"
     return response

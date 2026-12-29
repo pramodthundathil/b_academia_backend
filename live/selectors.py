@@ -1,20 +1,21 @@
-import base64
-import hashlib
-import hmac
-import json
-import time
 from collections import defaultdict
+from datetime import timedelta
 
-from django.conf import settings
-from django.db.models import Count
+from django.db.models import Case, Count, Q, Value, When
+from django.utils import timezone
 
 from courses.models import Course, Lesson, Material
 from courses.selectors import courses_for
 from enrollments.models import Enrollment
 from enrollments.selectors import accessible_subject_ids, has_subject_access
-from live.models import LiveAttendance, LiveClass
+from live.models import LiveClass
 from progress.models import LessonUnlock, MaterialProgress
 from progress.selectors import REQUIRED, course_tree, lessons_by_id
+
+# Newest added first. Ids only go up, so the primary key index does the sorting.
+NEWEST_FIRST = "-id"
+# A class not started this long after its time is no longer shown as coming.
+LATE = timedelta(hours=3)
 
 
 def live_classes_for(membership):
@@ -30,7 +31,12 @@ def live_classes_for(membership):
             "created_by",
             "recording",
         )
-        .annotate(attended_count=Count("attendances", distinct=True))
+        .annotate(
+            attended_count=Count("attendances"),
+            present_count=Count("attendances", filter=Q(attendances__status="present")),
+        )
+        # Must be explicit: Django drops Meta.ordering from a query with a Count.
+        .order_by(NEWEST_FIRST)
     )
 
 
@@ -57,6 +63,58 @@ def student_live_classes(enrollment: Enrollment):
     if allowed is not None:
         qs = qs.filter(lesson__subject_id__in=allowed)
     return qs
+
+
+def for_topic(live_classes, topic_id):
+    """The classes of a topic, and those given for the whole of its lesson."""
+    return live_classes.filter(
+        Q(topic__public_id=topic_id) | Q(topic=None, lesson__topics__public_id=topic_id)
+    )
+
+
+def to_join_or_watch(live_classes):
+    """Classes a student can still use: running now, then coming, then recorded."""
+    recorded = Q(recording__ready=True, recording__status=Material.Status.PUBLISHED)
+    return live_classes.filter(
+        Q(status=LiveClass.Status.LIVE)
+        | Q(status=LiveClass.Status.SCHEDULED, scheduled_at__gte=timezone.now() - LATE)
+        | Q(recorded, status=LiveClass.Status.ENDED)
+    ).order_by(
+        Case(
+            When(status=LiveClass.Status.LIVE, then=Value(0)),
+            When(status=LiveClass.Status.SCHEDULED, then=Value(1)),
+            default=Value(2),
+        ),
+        "-scheduled_at",
+        "-id",
+    )
+
+
+def upcoming(live_classes):
+    """Running now, then the soonest. Those whose time passed without a start come last."""
+    soon = Q(status=LiveClass.Status.SCHEDULED, scheduled_at__gte=timezone.now() - LATE)
+    return live_classes.filter(
+        status__in=[LiveClass.Status.LIVE, LiveClass.Status.SCHEDULED]
+    ).order_by(
+        Case(
+            When(status=LiveClass.Status.LIVE, then=Value(0)),
+            When(soon, then=Value(1)),
+            default=Value(2),
+        ),
+        "scheduled_at",
+        "id",
+    )
+
+
+def history(live_classes):
+    """Over, with or without a recording. Latest first."""
+    return live_classes.filter(
+        status__in=[LiveClass.Status.ENDED, LiveClass.Status.CANCELLED]
+    ).order_by("-scheduled_at", "-id")
+
+
+# What a student can ask to see with ?show=
+SHOWN = {"open": to_join_or_watch, "upcoming": upcoming, "history": history}
 
 
 def student_live_access(
@@ -171,96 +229,3 @@ def eligible_enrollments(live_class: LiveClass) -> list[Enrollment]:
         if not locked:
             eligible.append(e)
     return eligible
-
-
-def attendance_report(live_class: LiveClass) -> list[dict]:
-    """Attendance rows for a live class: attendees plus absent eligible students."""
-    rows = list(
-        LiveAttendance.objects.filter(live_class=live_class)
-        .select_related("enrollment__student__user")
-        .order_by("-joined_at", "enrollment__student__user__full_name")
-    )
-    by_enrollment = {r.enrollment_id: r for r in rows}
-    report = [
-        {
-            "id": str(r.public_id),
-            "enrollment_id": str(r.enrollment.public_id),
-            "student_id": str(r.enrollment.student.public_id),
-            "student": r.enrollment.student.user.full_name,
-            "student_email": r.enrollment.student.user.email,
-            "status": r.status,
-            "joined_at": r.joined_at,
-            "left_at": r.left_at,
-            "duration_seconds": r.duration_seconds,
-        }
-        for r in rows
-    ]
-    if live_class.status in (LiveClass.Status.LIVE, LiveClass.Status.ENDED):
-        absent_status = "absent" if live_class.status == LiveClass.Status.ENDED else "not_joined"
-        for e in eligible_enrollments(live_class):
-            if e.pk in by_enrollment:
-                continue
-            report.append(
-                {
-                    "id": "",
-                    "enrollment_id": str(e.public_id),
-                    "student_id": str(e.student.public_id),
-                    "student": e.student.user.full_name,
-                    "student_email": e.student.user.email,
-                    "status": absent_status,
-                    "joined_at": None,
-                    "left_at": None,
-                    "duration_seconds": 0,
-                }
-            )
-    return report
-
-
-def _b64url(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def _jitsi_jwt(live_class: LiveClass, user, *, is_moderator: bool) -> str:
-    app_id = getattr(settings, "JITSI_APP_ID", "")
-    secret = getattr(settings, "JITSI_APP_SECRET", "")
-    if not (app_id and secret):
-        return ""
-    domain = live_class.jitsi_domain or settings.JITSI_DOMAIN
-    now = int(time.time())
-    header = {"alg": "HS256", "typ": "JWT"}
-    payload = {
-        "aud": "jitsi",
-        "iss": app_id,
-        "sub": domain,
-        "room": live_class.room_name,
-        "iat": now,
-        "nbf": now - 10,
-        "exp": now + 6 * 3600,
-        "context": {
-            "user": {
-                "id": str(user.public_id),
-                "name": user.full_name,
-                "email": user.email,
-                "moderator": is_moderator,
-            }
-        },
-    }
-    signing_input = (
-        f"{_b64url(json.dumps(header, separators=(',', ':')).encode())}."
-        f"{_b64url(json.dumps(payload, separators=(',', ':')).encode())}"
-    )
-    sig = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
-    return f"{signing_input}.{_b64url(sig)}"
-
-
-def jitsi_config(live_class: LiveClass, user, *, is_moderator: bool) -> dict:
-    domain = live_class.jitsi_domain or settings.JITSI_DOMAIN
-    return {
-        "domain": domain,
-        "room_name": live_class.room_name,
-        "meeting_url": live_class.meeting_url or f"https://{domain}/{live_class.room_name}",
-        "jwt": _jitsi_jwt(live_class, user, is_moderator=is_moderator),
-        "display_name": user.full_name,
-        "email": user.email,
-        "is_moderator": is_moderator,
-    }

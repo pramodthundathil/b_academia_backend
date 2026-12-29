@@ -12,6 +12,7 @@ from progress.models import LessonUnlock, MaterialProgress
 # What counts towards finishing a course.
 REQUIRED = {
     "ready": True,
+    "status": Material.Status.PUBLISHED,
     "is_required": True,
     "topic__is_required": True,
     "topic__is_published": True,
@@ -92,7 +93,8 @@ def lessons_by_id(tree: dict) -> dict:
 
 def course_tree(course: Course, enrollment: Enrollment) -> dict:
     """The whole course for one student: what is done, what is open and what is locked."""
-    items = Material.objects.filter(ready=True).order_by("created_at", "id")
+    items = Material.objects.filter(ready=True, status=Material.Status.PUBLISHED)
+    items = items.order_by("created_at", "id")
     items = items.only("id", "topic_id", "kind", "is_required", "title", "public_id", "ready")
     subjects = Subject.objects.filter(course=course, is_published=True)
     is_subject_scoped = enrollment.access_scope == Enrollment.AccessScope.SUBJECTS

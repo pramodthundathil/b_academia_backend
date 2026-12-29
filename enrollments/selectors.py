@@ -3,9 +3,10 @@ from datetime import timedelta
 from django.db.models import Sum
 from django.utils import timezone
 
-from courses.selectors import is_trainer
+from courses.models import Material
+from courses.selectors import courses_for, is_trainer
 from enrollments.models import Enrollment, Payment, SubjectAccess
-from rbac.models import Membership
+from rbac.models import Membership, Role
 
 
 def enrollments_for(membership: Membership):
@@ -52,6 +53,20 @@ def open_enrollment(student: Membership, course_id) -> Enrollment | None:
         .first()
     )
     return e if e and e.has_access else None
+
+
+def may_open(member: Membership, material: Material) -> bool:
+    """Asked each time a file is sent, so losing access also closes links already given out.
+    Whether the lesson is unlocked is checked when the link is made."""
+    if member.role.base_type != Role.BaseType.STUDENT:
+        return courses_for(member).filter(pk=material.course_id).exists()
+    if material.status != Material.Status.PUBLISHED:
+        return False
+    enrollment = open_enrollment(member, material.course.public_id)
+    if enrollment is None:
+        return False
+    topic = material.topic
+    return topic is None or has_subject_access(enrollment, topic.lesson.subject_id)
 
 
 def payments_by(student: Membership):
