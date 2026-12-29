@@ -2,6 +2,7 @@ import json
 import secrets
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -91,6 +92,8 @@ class Command(BaseCommand):
         )
         user.set_password(password)
         user.save()
+        # Tests use these people many times a minute, so each run starts with a full allowance.
+        cache.delete(f"throttle_user_{user.pk}")
         role = Role.objects.get(base_type=kind, is_system=True)
         return Membership.objects.get_or_create(
             academy=academy, user=user, defaults={"role": role, "status": "active"}
