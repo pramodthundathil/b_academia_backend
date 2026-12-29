@@ -57,6 +57,14 @@ def recheck(client, room, members, *, secret_ok=True, path=RECHECK, at=None):
     )
 
 
+def test_browsers_are_sent_to_the_live_servers_own_address(trainer, native_class, settings):
+    join = f"/api/v1/live-classes/{native_class()['id']}/join/"
+    settings.LIVE_REALTIME_PUBLIC_URL = ""
+    assert trainer.post(join).json()["ws_path"] == "/rt/ws"
+    settings.LIVE_REALTIME_PUBLIC_URL = "https://live.example"
+    assert trainer.post(join).json()["ws_path"] == "https://live.example/rt/ws"
+
+
 def test_tickets_carry_the_role_django_chose(trainer, native_class, make_student):
     student = make_student()
     lc = native_class()

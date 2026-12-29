@@ -75,7 +75,7 @@ def room_access(live_class: LiveClass, membership: Membership, *, role: str) -> 
         algorithm="HS256",
     )
     return {
-        "ws_path": "/rt/ws",
+        "ws_path": settings.LIVE_REALTIME_PUBLIC_URL + "/rt/ws",
         "ticket": ticket,
         "ice_servers": [],
         # For the class timer. The browser's own clock may be wrong.

@@ -243,6 +243,9 @@ LIVE_REALTIME_SECRET = os.environ.get("LIVE_REALTIME_SECRET", "").strip()
 if LIVE_REALTIME_SECRET and len(LIVE_REALTIME_SECRET) < 32:
     raise ImproperlyConfigured("LIVE_REALTIME_SECRET must have at least 32 characters")
 LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080").rstrip("/")
+# Where browsers open the room's connection when the service has an address of its own, such as
+# https://realtime.example.com. Empty: the web app's own address, which passes /rt on.
+LIVE_REALTIME_PUBLIC_URL = os.environ.get("LIVE_REALTIME_PUBLIC_URL", "").strip().rstrip("/")
 # Rooms stay small until load tests of the media server support more.
 # How long chat and other events of live classes are kept.
 LIVE_EVENT_DAYS = int(os.environ.get("LIVE_EVENT_DAYS", "90"))
@@ -279,7 +282,7 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT") or BASE_DIR / "media")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
