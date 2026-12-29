@@ -16,6 +16,7 @@ from live import native, selectors
 from live.models import LiveClass
 from live.tasks import close_native_room, format_when, send_live_class_emails
 from liveclass.attendance import close_class
+from liveclass.recordings import recording_stopped
 from liveclass.selectors import removed_from
 from notifications.models import Notification
 from notifications.services import notify_members
@@ -210,6 +211,7 @@ def end_live_class(live_class: LiveClass, *, actor) -> LiveClass:
     lc.save(update_fields=["status", "ended_at", "updated_at"])
 
     close_class(lc)
+    recording_stopped(lc, now)  # closing the room ends it
 
     minutes = max(1, round((now - (lc.started_at or now)).total_seconds() / 60))
     period = now.strftime("%Y-%m")

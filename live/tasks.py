@@ -108,6 +108,19 @@ def remove_from_native_room(room: str, member: str) -> None:
         native.remove_member(room, member)
 
 
+@shared_task(
+    autoretry_for=(OSError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 5},
+    ignore_result=True,
+)
+def stop_native_recording(room: str, recording: str) -> None:
+    """For a recording that may have started although no answer came."""
+    from live import native
+
+    native.stop_recording(room, recording)
+
+
 @shared_task
 def clear_old_live_events() -> int:
     """Daily: chat and events are kept for LIVE_EVENT_DAYS."""

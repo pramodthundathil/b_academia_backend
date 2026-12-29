@@ -74,7 +74,9 @@ def test_tickets_carry_the_role_django_chose(trainer, native_class, make_student
     # A student cannot use the host's address, and asking for a ticket is not attendance.
     assert student.post(f"/api/v1/live-classes/{lc['id']}/join/").status_code == 403
     assert not LiveAttendance.objects.all_tenants().exists()
-    assert student.get(f"{url}/").json()["page_url"].endswith(f"/live/{lc['id']}")
+    page = student.get(f"{url}/").json()
+    assert page["page_url"].endswith(f"/live/{lc['id']}")
+    assert page["app_url"].endswith(f"/app/live/{lc['id']}")
 
 
 def test_no_ticket_without_access(trainer, native_class, make_student, api_for, academy):

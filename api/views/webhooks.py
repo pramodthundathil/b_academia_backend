@@ -6,6 +6,7 @@ from django.views.decorators.http import require_POST
 
 from enrollments import payments as student_payments
 from live import native
+from liveclass import recordings
 from tenants import payments, razorpay
 from tenants.models import Academy
 
@@ -62,3 +63,38 @@ def live_events(request):
         return HttpResponse(status=400)
     native.keep_events(events)
     return JsonResponse({})
+
+
+@csrf_exempt  # proved by the signature our own recorder adds
+@require_POST
+def live_recording(request, recording_id, step):
+    if not native.signature_ok(request):
+        return HttpResponse(status=403)
+    handle = recordings.STEPS.get(step)
+    if handle is None:
+        return HttpResponse(status=404)
+    try:
+        data = json.loads(request.body)
+        if not isinstance(data, dict):
+            raise ValueError
+        return _to_recorder(handle, recording_id, data)
+    except (KeyError, TypeError, ValueError):
+        return HttpResponse(status=400)
+
+
+@csrf_exempt  # proved by the signature our own recorder adds
+@require_POST
+def live_recording_piece(request, recording_id, offset):
+    if not native.signature_ok(request):
+        return HttpResponse(status=403)
+    return _to_recorder(recordings.take_piece, recording_id, offset, request.body)
+
+
+def _to_recorder(handle, *args):
+    """404: this recording does not exist. 400: do not try again."""
+    try:
+        return JsonResponse(handle(*args))
+    except recordings.Unknown:
+        return HttpResponse(status=404)
+    except recordings.Refused:
+        return HttpResponse(status=400)

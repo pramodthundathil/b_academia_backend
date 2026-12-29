@@ -1,10 +1,12 @@
 from datetime import timedelta
 
+from django.conf import settings
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -22,7 +24,7 @@ from api.live_serializers import (
     StaySerializer,
 )
 from api.pagination import DefaultPagination
-from api.permissions import ANY_MEMBER
+from api.permissions import ANY_MEMBER, can
 from api.serializers import MaterialSerializer
 from api.views.base import TenantViewSet
 from api.views.courses import check_teaches
@@ -35,8 +37,10 @@ from enrollments.selectors import accessible_subject_ids
 from live import native, selectors, services
 from live.models import LiveAttendance, LiveClass
 from live.tasks import live_class_url
+from liveclass import recordings
 from liveclass import selectors as room_selectors
 from liveclass import services as room_services
+from liveclass.models import ClassRecording
 from progress.selectors import course_tree, lessons_by_id
 
 
@@ -60,6 +64,8 @@ class LiveClassViewSet(TenantViewSet):
         "chat": "live.host",
         "recordings": "live.view",
         "recording": "live.host",
+        "start_recording": "live.host",
+        "stop_recording": "live.host",
     }
     search = ["title", "lesson__title", "topic__title", "course__title"]
     filters = {
@@ -207,6 +213,16 @@ class LiveClassViewSet(TenantViewSet):
         rows = room_selectors.recordings(self._class())
         return self.paginated(rows, ClassRecordingSerializer)
 
+    @action(detail=True, methods=["post"], url_path="recordings/start")
+    def start_recording(self, request, public_id):
+        row = recordings.start(self.get_object(), actor=request.user)
+        return Response(ClassRecordingSerializer(row).data, status=201)
+
+    @action(detail=True, methods=["post"], url_path="recordings/stop")
+    def stop_recording(self, request, public_id):
+        row = recordings.stop(self.get_object(), actor=request.user)
+        return Response(ClassRecordingSerializer(row).data)
+
     @action(detail=True, methods=["post"])
     def recording(self, request, public_id):
         lc = self.get_object()
@@ -301,6 +317,37 @@ class CourseAttendanceView(APIView):
         return pages.get_paginated_response(data)
 
 
+class RecordingPlaybackView(APIView):
+    """A link to one recording, for those who may see the class. It works for four hours."""
+
+    required = {"get": ANY_MEMBER}
+
+    def get(self, request, recording_id):
+        row = get_object_or_404(
+            ClassRecording.objects.select_related("material", "live_class__course").filter(
+                status=ClassRecording.Status.READY, material__ready=True
+            ),
+            public_id=recording_id,
+        )
+        lc = row.live_class
+        staff = can(request, "live.view") and (
+            selectors.live_classes_for(request.membership).filter(pk=lc.pk).exists()
+        )
+        if not staff:
+            allowed, reason = selectors.student_live_access(
+                lc, open_course(request, lc.course.public_id)
+            )
+            if not allowed:
+                raise PermissionDenied(reason)
+        return Response(
+            {
+                "link": files.link_for(row.material, request.membership),
+                "title": row.material.title,
+                "duration_seconds": row.duration_seconds,
+            }
+        )
+
+
 class MyLiveClassesView(APIView):
     """All live classes across a student's active courses."""
 
@@ -380,7 +427,9 @@ class MyLiveClassDetailView(APIView):
         enrollment, lc = _student_live_class(request, live_class_id)
         ctx = _student_context(request, [enrollment], [lc])
         data = MyLiveClassSerializer(lc, context=ctx).data
-        data["page_url"] = live_class_url(lc)  # the mobile app opens the class in the browser
+        data["page_url"] = live_class_url(lc)
+        # Our classroom, for inside the mobile app.
+        data["app_url"] = f"{settings.WEB_URL}/app/live/{lc.public_id}"
         return Response(data)
 
 

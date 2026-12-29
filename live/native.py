@@ -101,6 +101,14 @@ def remove_member(room: str, member: str) -> None:
     _tell_service(f"/internal/rooms/{room}/remove", {"member": member})
 
 
+def start_recording(room: str, recording: str) -> None:
+    _tell_service(f"/internal/rooms/{room}/recording/start", {"recording": recording})
+
+
+def stop_recording(room: str, recording: str) -> None:
+    _tell_service(f"/internal/rooms/{room}/recording/stop", {"recording": recording})
+
+
 def _tell_service(path: str, data: dict) -> None:
     """A signed call to the realtime service. Raises OSError when it does not work."""
     body, timestamp = json.dumps(data).encode(), str(int(time.time()))
