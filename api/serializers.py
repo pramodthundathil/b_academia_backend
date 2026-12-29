@@ -245,13 +245,14 @@ class MaterialSerializer(IdMixin, serializers.ModelSerializer):
     view = serializers.SerializerMethodField()
     link = serializers.SerializerMethodField()
     mine = serializers.SerializerMethodField()
+    cover = serializers.SerializerMethodField()
 
     class Meta:
         model = Material
         fields = [
             "id", "kind", "title", "description", "is_required", "related_video", "topic",
             "topic_id", "file_name", "size", "duration_seconds", "view", "link", "mine", "by",
-            "created_at",
+            "created_at", "status", "page_count", "cover",
         ]  # fmt: skip
         read_only_fields = fields
 
@@ -268,6 +269,21 @@ class MaterialSerializer(IdMixin, serializers.ModelSerializer):
     def get_mine(self, obj) -> bool:
         return obj.uploaded_by_id == self.context["membership"].user_id
 
+    def get_cover(self, obj) -> str:
+        cover = getattr(obj, "cover", None) if self.get_view(obj) == "pdf" else None
+        return files.link_for(cover, self.context["membership"]) if cover else ""
+
+
+class LibraryMaterialSerializer(MaterialSerializer):
+    """The same in a list across courses."""
+
+    course = serializers.CharField(source="course.title")
+    course_id = serializers.UUIDField(source="course.public_id")
+
+    class Meta(MaterialSerializer.Meta):
+        fields = [*MaterialSerializer.Meta.fields, "course", "course_id"]
+        read_only_fields = fields
+
 
 class MaterialInput(serializers.Serializer):
     course = TenantField(Course)
@@ -278,6 +294,10 @@ class MaterialInput(serializers.Serializer):
     file_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
     size = serializers.IntegerField(min_value=1, required=False)
     duration_seconds = serializers.IntegerField(min_value=0, max_value=86400, default=0)
+    description = serializers.CharField(
+        max_length=5000, required=False, allow_blank=True, default=""
+    )
+    status = serializers.ChoiceField(Material.Status.choices, default=Material.Status.PUBLISHED)
 
     def validate(self, data):
         if data["kind"] == Material.Kind.LINK:
@@ -294,7 +314,12 @@ class MaterialEdit(serializers.ModelSerializer):
 
     class Meta:
         model = Material
-        fields = ["title", "description", "is_required", "related_video"]
+        fields = ["title", "description", "is_required", "related_video", "status"]
+
+
+class ReplaceInput(serializers.Serializer):
+    file_name = serializers.CharField(max_length=200)
+    size = serializers.IntegerField(min_value=1)
 
 
 class WatchInput(serializers.Serializer):
@@ -314,6 +339,7 @@ class ReadingInput(serializers.Serializer):
     seconds = serializers.IntegerField(min_value=0, max_value=60, default=0)
     bookmarked = serializers.BooleanField(required=False)
     complete = serializers.BooleanField(required=False, default=False)
+    page = serializers.IntegerField(min_value=1, max_value=100_000, required=False)
 
 
 class StudentPlanSerializer(IdMixin, serializers.ModelSerializer):

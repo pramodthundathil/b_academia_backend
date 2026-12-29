@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from api.serializers import IdMixin, MaterialSerializer, RichTextField, TenantField
-from courses.models import Course, Lesson, Topic
+from courses.models import Course, Lesson, Material, Topic
 from enrollments.models import Enrollment
 from live import native, selectors
 from live.models import LiveAttendance, LiveClass
@@ -289,8 +289,11 @@ class MyLiveClassSerializer(IdMixin, serializers.ModelSerializer):
         return obj.room_name if self._access(obj)[0] else ""
 
     def get_recording(self, obj):
-        if not self._access(obj)[0] or not obj.recording or not obj.recording.ready:
+        video = obj.recording
+        if not self._access(obj)[0] or not video or not video.ready:
             return None
+        if video.status != Material.Status.PUBLISHED:
+            return None  # hidden by the teacher
         ctx = {"membership": self.context["membership"]}
         return MaterialSerializer(obj.recording, context=ctx).data
 

@@ -13,13 +13,13 @@ from live.models import LiveClass
 
 @pytest.fixture
 def add(academy, world, tenant):
-    def make(title, status, topic=None, lesson=None, recorded=False, ready=True, hours=1):
+    def make(title, status, topic=None, lesson=None, recorded="", ready=True, hours=1):
         with tenant(academy):
             video = None
             if recorded:
                 video = Material.objects.create(
                     academy=academy, course=world.course, topic=topic, title=title,
-                    kind="recording", ready=ready,
+                    kind="recording", ready=ready, status=recorded,
                 )  # fmt: skip
             return LiveClass.objects.create(
                 academy=academy,
@@ -44,19 +44,20 @@ def titles(student, world, query):
 
 def test_topic_shows_its_own_and_whole_lesson_classes(student, world, add):
     topic, other = world.topics[0], world.topics[1]
-    add("recorded", "ended", lesson=topic.lesson, recorded=True)
+    add("recorded", "ended", lesson=topic.lesson, recorded="published")
     add("coming", "scheduled", topic=topic)
     add("never started", "scheduled", topic=topic, hours=4)
     add("running", "live", lesson=topic.lesson, hours=4)
     add("nothing saved", "ended", lesson=topic.lesson)
-    add("half sent", "ended", lesson=topic.lesson, recorded=True, ready=False)
+    add("hidden video", "ended", lesson=topic.lesson, recorded="draft")
+    add("half sent", "ended", lesson=topic.lesson, recorded="published", ready=False)
     add("cancelled", "cancelled", topic=topic)
     add("elsewhere", "live", topic=other)
     query = f"show=open&for_topic={topic.public_id}"
     assert titles(student, world, query) == ["running", "coming", "recorded"]
-    # In the history, a video that is unfinished is not given.
+    # In the history, a video that is unfinished or hidden is not given.
     query = f"show=history&for_topic={topic.public_id}"
-    assert len(titles(student, world, query)) == 4
+    assert len(titles(student, world, query)) == 5
     r = student.get(f"/api/v1/learn/courses/{world.course.public_id}/live-classes/?{query}")
     videos = [row["title"] for row in r.json()["results"] if row["recording"]]
     assert videos == ["recorded"]
@@ -64,7 +65,7 @@ def test_topic_shows_its_own_and_whole_lesson_classes(student, world, add):
 
 def test_subject_filter_and_locked_lessons(student, world, add):
     add("open", "live", lesson=world.lessons[0])
-    locked = add("locked", "ended", lesson=world.lessons[1], recorded=True)
+    locked = add("locked", "ended", lesson=world.lessons[1], recorded="published")
     subject = world.lessons[0].subject.public_id
     url = f"/api/v1/learn/courses/{world.course.public_id}/live-classes/"
     rows = student.get(f"{url}?show=open&subject={subject}").json()["results"]
@@ -83,11 +84,11 @@ def test_queries_do_not_grow(student, world, add):
         return len(seen)
 
     for i in range(2):
-        add(f"a{i}", "ended", lesson=world.lessons[0], recorded=True)
+        add(f"a{i}", "ended", lesson=world.lessons[0], recorded="published")
     count()
     few = count()
     for i in range(8):
-        add(f"b{i}", "ended", lesson=world.lessons[0], recorded=True)
+        add(f"b{i}", "ended", lesson=world.lessons[0], recorded="published")
     assert count() == few
 
 
@@ -98,7 +99,7 @@ def test_upcoming_and_history(student, world, add):
     add("never started", "scheduled", lesson=lesson, hours=9)
     add("running", "live", lesson=lesson)
     add("old", "ended", lesson=lesson, hours=9)
-    add("recorded", "ended", lesson=lesson, recorded=True)
+    add("recorded", "ended", lesson=lesson, recorded="published")
     add("cancelled", "cancelled", lesson=lesson, hours=5)
     assert titles(student, world, "show=upcoming") == ["running", "soon", "later", "never started"]
     assert titles(student, world, "show=history") == ["recorded", "cancelled", "old"]

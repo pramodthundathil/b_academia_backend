@@ -42,9 +42,9 @@ class CategoryViewSet(TenantViewSet):
         return Response(status=204)
 
 
-def topic_detail(topic: Topic, membership) -> dict:
+def topic_detail(topic: Topic, membership, find=selectors.materials) -> dict:
     """A topic with everything there is to watch and read in it."""
-    items = selectors.materials(topic=topic)[: services.MAX_ITEMS]
+    items = find(topic=topic)[: services.MAX_ITEMS]
     context = {"membership": membership}
     return {
         **TopicSerializer(topic).data,

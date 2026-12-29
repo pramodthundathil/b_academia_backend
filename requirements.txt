@@ -11,3 +11,4 @@ redis>=5,<7
 packaging>=24  # kombu needs it to talk to Redis but does not install it
 gunicorn>=23
 nh3==0.3.8
+pikepdf==10.20.0  # checks uploaded PDFs; free for closed-source use (MPL-2.0)

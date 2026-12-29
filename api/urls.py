@@ -89,6 +89,7 @@ urlpatterns = [
     path("learn/courses/<uuid:course_id>/", learn.MyCourseView.as_view()),
     path("learn/courses/<uuid:course_id>/topics/<uuid:topic_id>/", learn.MyTopicView.as_view()),
     path("learn/courses/<uuid:course_id>/history/", learn.MyHistoryView.as_view()),
+    path("learn/materials/<uuid:material_id>/", learn.MyMaterialView.as_view()),
     path("learn/materials/<uuid:material_id>/opened/", learn.OpenedView.as_view()),
     path("learn/materials/<uuid:material_id>/watched/", learn.WatchedView.as_view()),
     path("learn/materials/<uuid:material_id>/read/", learn.ReadingView.as_view()),

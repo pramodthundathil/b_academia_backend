@@ -1,5 +1,4 @@
 import secrets
-from pathlib import Path
 
 from django.db import transaction
 from django.utils import timezone
@@ -12,15 +11,6 @@ from courses import files
 from enrollments.models import Enrollment
 from tenants.models import Academy
 from tenants.services import check_limit
-
-MAX_IMAGE = 5 * 1024 * 1024
-# How each kind of picture starts.
-IMAGE_START = {
-    "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
-    "jpg": lambda b: b.startswith(b"\xff\xd8\xff"),
-    "jpeg": lambda b: b.startswith(b"\xff\xd8\xff"),
-    "webp": lambda b: b[:4] == b"RIFF" and b[8:12] == b"WEBP",
-}
 
 
 def _locked(enrollment: Enrollment) -> Enrollment:
@@ -65,15 +55,7 @@ def save_design(academy: Academy, *, actor, layout: dict) -> CertificateDesign:
 
 @transaction.atomic
 def add_image(academy: Academy, *, kind: str, upload) -> CertificateImage:
-    name = Path(upload.name).name[-200:]
-    is_right = IMAGE_START.get(files.extension(name))
-    if is_right is None:
-        raise BusinessError("Choose a PNG, JPG or WebP picture.")
-    if not 0 < upload.size <= MAX_IMAGE:
-        raise BusinessError(f"The picture must be smaller than {MAX_IMAGE // 1024**2} MB.")
-    data = upload.read()
-    if not is_right(data):
-        raise BusinessError(f"{name} is damaged, or is not that type of picture.")
+    name, data = files.read_image(upload)
     check_limit(academy, "storage", adding=upload.size / files.GB)
     image = CertificateImage.objects.create(
         academy=academy, kind=kind, file_name=name, size=upload.size

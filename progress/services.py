@@ -49,6 +49,7 @@ def record_reading(
     seconds: int,
     bookmarked: bool | None = None,
     complete: bool = False,
+    page: int | None = None,
 ) -> MaterialProgress:
     if material.kind == Material.Kind.RECORDING:
         raise BusinessError("This is a recording.")
@@ -65,8 +66,15 @@ def record_reading(
         row.bookmarked = bookmarked
     if complete and row.completed_at is None:
         row.completed_at = row.last_seen_at
+    if page is not None:
+        pages = material.page_count
+        row.position = min(page, pages) if pages else page
+        if pages:
+            row.percent = max(row.percent, min(100, page * 100 // pages))
     row.save(
         update_fields=[
+            "position",
+            "percent",
             "reading_seconds",
             "last_seen_at",
             "bookmarked",

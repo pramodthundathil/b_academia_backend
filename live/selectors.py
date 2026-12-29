@@ -74,10 +74,11 @@ def for_topic(live_classes, topic_id):
 
 def to_join_or_watch(live_classes):
     """Classes a student can still use: running now, then coming, then recorded."""
+    recorded = Q(recording__ready=True, recording__status=Material.Status.PUBLISHED)
     return live_classes.filter(
         Q(status=LiveClass.Status.LIVE)
         | Q(status=LiveClass.Status.SCHEDULED, scheduled_at__gte=timezone.now() - LATE)
-        | Q(status=LiveClass.Status.ENDED, recording__ready=True)
+        | Q(recorded, status=LiveClass.Status.ENDED)
     ).order_by(
         Case(
             When(status=LiveClass.Status.LIVE, then=Value(0)),

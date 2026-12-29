@@ -127,11 +127,14 @@ def test_pdf_reading_time_bookmark_and_completion_are_saved(student, world, tena
         "reading_seconds": 20,
         "bookmarked": False,
         "completed": False,
+        "position": 0,
+        "percent": 0,
     }
     saved = student.post(url, {"bookmarked": True}, format="json")
     assert saved.json()["bookmarked"] and saved.json()["reading_seconds"] == 20
     done = student.post(url, {"seconds": 40, "complete": True}, format="json")
-    assert done.json() == {"reading_seconds": 60, "bookmarked": True, "completed": True}
+    done = done.json()
+    assert done["reading_seconds"] == 60 and done["bookmarked"] and done["completed"]
     material = next(
         m
         for m in student.get(topic_url(world, 0)).json()["materials"]
