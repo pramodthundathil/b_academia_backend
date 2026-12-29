@@ -72,6 +72,9 @@ class Academy(TimeStampedModel):
     )
     custom_domain = models.CharField(max_length=200, blank=True)
     payout_account_ref = models.CharField(max_length=100, blank=True)
+    razorpay_key_id = models.CharField(max_length=100, blank=True)
+    razorpay_key_secret = models.CharField(max_length=200, blank=True)
+    razorpay_webhook_secret = models.CharField(max_length=200, blank=True)
     # Printed on the GST invoices we send this academy.
     legal_name = models.CharField(
         max_length=150, blank=True, help_text="If different from the academy name."
@@ -101,6 +104,10 @@ class Academy(TimeStampedModel):
     @property
     def is_indian(self) -> bool:
         return self.country.strip().lower() == "india"
+
+    @property
+    def is_razorpay_ready(self) -> bool:
+        return bool(self.razorpay_key_id and self.razorpay_key_secret)
 
 
 class AcademyBranding(TimeStampedModel):

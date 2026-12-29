@@ -2,7 +2,7 @@ from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
-from common.models import TenantOwnedModel
+from common.models import StoredFile, TenantOwnedModel
 
 
 class Category(TenantOwnedModel):
@@ -124,6 +124,11 @@ class Material(TenantOwnedModel):
         REFERENCE = "reference", "Reference file"
         LINK = "link", "Link"
 
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        PUBLISHED = "published", "Published"
+        ARCHIVED = "archived", "Archived"
+
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name="materials")
     topic = models.ForeignKey(
         Topic, null=True, blank=True, on_delete=models.CASCADE, related_name="materials"
@@ -131,6 +136,8 @@ class Material(TenantOwnedModel):
     kind = models.CharField(max_length=10, choices=Kind.choices)
     title = models.CharField(max_length=200)
     description = models.TextField(max_length=5000, blank=True)
+    # Students see only what is published. Recordings always are.
+    status = models.CharField(max_length=10, choices=Status.choices, default=Status.PUBLISHED)
     # Needed to finish the topic: a recording must be watched, a file or link opened.
     is_required = models.BooleanField(default=False)
     # The recording these notes belong to, when they belong to one.
@@ -141,8 +148,13 @@ class Material(TenantOwnedModel):
     url = models.URLField(max_length=1000, blank=True)
     file_name = models.CharField(max_length=200, blank=True)
     size = models.BigIntegerField(default=0)
+    page_count = models.PositiveIntegerField(default=0)  # PDFs; 0 is unknown
     received = models.BigIntegerField(default=0)  # bytes uploaded so far
     ready = models.BooleanField(default=False)
+    # Set while a new file is being uploaded to take the place of this one.
+    replaces = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.CASCADE, related_name="+"
+    )
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
@@ -160,3 +172,11 @@ class Material(TenantOwnedModel):
     @property
     def key(self) -> str:
         return f"academy/{self.academy.public_id}/materials/{self.public_id}"
+
+
+class MaterialCover(StoredFile):
+    """The picture on the front of a book. Without one, its first page is the cover."""
+
+    FOLDER = "covers"
+
+    material = models.OneToOneField(Material, on_delete=models.CASCADE, related_name="cover")

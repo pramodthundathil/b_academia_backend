@@ -17,21 +17,24 @@ TIMEOUT = 10
 
 
 class GatewayError(BusinessError):
-    def __init__(self, status: int = 0):
-        super().__init__("Could not reach the payment service. Please try again in a minute.")
+    def __init__(self, status: int = 0, message: str | None = None):
+        super().__init__(
+            message or "Could not reach the payment service. Please try again in a minute."
+        )
         self.status = status
 
 
-def check_ready() -> None:
-    needed = ("KEY_ID", "KEY_SECRET", "BASE_URL", "CHECKOUT_URL")
-    if not all(getattr(settings, f"RAZOR_{name}") for name in needed):
+def check_ready(key_id: str | None = None, key_secret: str | None = None) -> None:
+    kid = settings.RAZOR_KEY_ID if key_id is None else key_id
+    secret = settings.RAZOR_KEY_SECRET if key_secret is None else key_secret
+    if not all((kid, secret, settings.RAZOR_BASE_URL, settings.RAZOR_CHECKOUT_URL)):
         raise BusinessError("Online payment is not set up yet. Please contact B Academia.")
 
 
-def _call(path: str, body: dict | None = None) -> dict:
+def _request(path: str, body: dict | None, key_id: str, key_secret: str) -> dict:
     """GET, or POST when there is a body."""
-    check_ready()
-    keys = f"{settings.RAZOR_KEY_ID}:{settings.RAZOR_KEY_SECRET}".encode()
+    check_ready(key_id, key_secret)
+    keys = f"{key_id}:{key_secret}".encode()
     request = Request(
         settings.RAZOR_BASE_URL + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -45,26 +48,42 @@ def _call(path: str, body: dict | None = None) -> dict:
             return json.load(response)
     except HTTPError as e:
         logger.error("Razorpay %s: %s %s", path, e.code, e.read(500).decode(errors="replace"))
+        if e.code == 401:
+            raise GatewayError(
+                401, "Razorpay authentication failed. Check your Razorpay Key ID and Key Secret."
+            ) from None
         raise GatewayError(e.code) from None
     except (OSError, ValueError) as e:
         logger.error("Razorpay %s: %s", path, e)
         raise GatewayError from None
 
 
-def create_order(amount: int, currency: str, receipt: str) -> str:
+def _call(path: str, body: dict | None = None) -> dict:
+    return _request(path, body, settings.RAZOR_KEY_ID, settings.RAZOR_KEY_SECRET)
+
+
+def _send(path: str, body: dict | None = None, *, auth: tuple[str, str] | None = None) -> dict:
+    if auth is None:
+        return _call(path, body)
+    return _request(path, body, auth[0], auth[1])
+
+
+def create_order(
+    amount: int, currency: str, receipt: str, *, auth: tuple[str, str] | None = None
+) -> str:
     """`amount` is in paise."""
     body = {"amount": amount, "currency": currency, "receipt": receipt}
-    return _call("/orders", body)["id"]
+    return _send("/orders", body, auth=auth)["id"]
 
 
-def captured_payment(order_id: str) -> dict | None:
+def captured_payment(order_id: str, *, auth: tuple[str, str] | None = None) -> dict | None:
     """The payment that settled this order, collecting it first if it is only authorised."""
-    found = {p["status"]: p for p in _call(f"/orders/{order_id}/payments")["items"]}
+    found = {p["status"]: p for p in _send(f"/orders/{order_id}/payments", auth=auth)["items"]}
     if "captured" in found:
         return found["captured"]
     if payment := found.get("authorized"):
         body = {"amount": payment["amount"], "currency": payment["currency"]}
-        return _call(f"/payments/{payment['id']}/capture", body)
+        return _send(f"/payments/{payment['id']}/capture", body, auth=auth)
     return None
 
 
@@ -73,9 +92,13 @@ def _signed(message: bytes, secret: str, signature: str) -> bool:
     return bool(secret) and hmac.compare_digest(expected.encode(), signature.encode())
 
 
-def checkout_signature_ok(order_id: str, payment_id: str, signature: str) -> bool:
-    return _signed(f"{order_id}|{payment_id}".encode(), settings.RAZOR_KEY_SECRET, signature)
+def checkout_signature_ok(
+    order_id: str, payment_id: str, signature: str, *, key_secret: str | None = None
+) -> bool:
+    secret = settings.RAZOR_KEY_SECRET if key_secret is None else key_secret
+    return _signed(f"{order_id}|{payment_id}".encode(), secret, signature)
 
 
-def webhook_signature_ok(body: bytes, signature: str) -> bool:
-    return _signed(body, settings.RAZOR_WEBHOOK_SECRET, signature)
+def webhook_signature_ok(body: bytes, signature: str, *, webhook_secret: str | None = None) -> bool:
+    secret = settings.RAZOR_WEBHOOK_SECRET if webhook_secret is None else webhook_secret
+    return _signed(body, secret, signature)

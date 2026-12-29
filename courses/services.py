@@ -7,7 +7,7 @@ from django.utils import timezone
 from common import audit
 from common.exceptions import BusinessError
 from courses import files
-from courses.models import Course, CourseTrainer, Lesson, Material, Subject, Topic
+from courses.models import Course, CourseTrainer, Lesson, Material, MaterialCover, Subject, Topic
 from courses.selectors import topic_count
 from rbac.models import Membership, Role
 from tenants.models import AcademySubscription
@@ -52,8 +52,37 @@ def update_course(course: Course, *, actor, **data) -> Course:
 
 @transaction.atomic
 def delete_course(course: Course, *, actor) -> None:
-    if course.enrollments.model.objects.filter(course=course).exists():
-        raise BusinessError("Students have enrolled in this course. Archive it instead.")
+    from api.views.exams import marks_of
+    from enrollments.models import Enrollment
+    from progress.selectors import percent, required_counts, with_progress
+
+    # Snapshot course/plan names and scorecard on enrollments so students & academy retain history
+    enrollments = list(with_progress(Enrollment.objects.filter(course=course).select_related("plan")))
+    totals = required_counts([course.id])
+    total = totals.get(course.id, 0)
+    for enrollment in enrollments:
+        enrollment.course_title = enrollment.course_title or course.title
+        if enrollment.plan and not enrollment.plan_name:
+            enrollment.plan_name = enrollment.plan.name
+        enrollment.scorecard_snapshot = {
+            **marks_of(enrollment),
+            "done": enrollment.done,
+            "total": total,
+            "percent": percent(enrollment.done, total),
+        }
+        enrollment.course = None
+        enrollment.plan = None
+        enrollment.save(
+            update_fields=[
+                "course_title",
+                "plan_name",
+                "scorecard_snapshot",
+                "course",
+                "plan",
+                "updated_at",
+            ]
+        )
+
     audit.record("course.deleted", course, actor=actor, academy=course.academy)
     course.delete()
 
@@ -153,7 +182,8 @@ def move_item(item, step: int) -> None:
 @transaction.atomic
 def add_material(
     course: Course, *, actor, kind: str, title: str, topic: Topic | None = None, url: str = "",
-    file_name: str = "", size: int = 0, duration_seconds: int = 0,
+    file_name: str = "", size: int = 0, duration_seconds: int = 0, is_required: bool | None = None,
+    description: str = "", status: str = Material.Status.PUBLISHED,
 ) -> Material:  # fmt: skip
     """Add a link, or open an upload that `add_chunk` then fills."""
     if topic and topic.lesson.subject.course_id != course.pk:
@@ -164,29 +194,103 @@ def add_material(
         raise BusinessError(f"You can add up to {MAX_ITEMS} here.")
     is_link = kind == Material.Kind.LINK
     if not is_link:
-        if not files.is_allowed(kind, file_name):
-            raise BusinessError(f"{file_name}: this type of file cannot be uploaded here.")
-        most = files.MAX_SIZE[kind]
-        if size > most:
-            raise BusinessError(f"{file_name} is too large. The most is {most // 1024**2} MB.")
-        check_limit(course.academy, "storage", adding=size / files.GB)
+        _check_file(course.academy, kind, file_name, size)
+    _check_status(kind, status)
     material = Material.objects.create(
         academy=course.academy,
         course=course,
         topic=topic,
         kind=kind,
         title=title or file_name,
+        description=description,
+        status=status,
         url=url if is_link else "",
         file_name="" if is_link else file_name,
         size=0 if is_link else size,
         ready=is_link,
-        is_required=kind == Material.Kind.RECORDING,
+        is_required=(kind == Material.Kind.RECORDING) if is_required is None else is_required,
         duration_seconds=duration_seconds,
         uploaded_by=actor,
     )
     if is_link:
         _record_added(material, actor)
     return material
+
+
+def _check_file(academy, kind: str, file_name: str, size: int) -> None:
+    if not files.is_allowed(kind, file_name):
+        raise BusinessError(f"{file_name}: this type of file cannot be uploaded here.")
+    most = files.MAX_SIZE[kind]
+    if size > most:
+        raise BusinessError(f"{file_name} is too large. The most is {most // 1024**2} MB.")
+    check_limit(academy, "storage", adding=size / files.GB)
+
+
+def _check_status(kind: str, status: str) -> None:
+    if kind == Material.Kind.RECORDING and status != Material.Status.PUBLISHED:
+        raise BusinessError("A recording cannot be a draft or archived. Delete it instead.")
+
+
+@transaction.atomic
+def replace_file(material: Material, *, actor, file_name: str, size: int) -> Material:
+    """Open an upload that takes the place of a PDF. Students keep the old one until it is done."""
+    if files.viewer(material.file_name) != "pdf" or files.viewer(file_name) != "pdf":
+        raise BusinessError("Only a PDF can be replaced, and only with another PDF.")
+    AcademySubscription.objects.select_for_update().get(academy=material.academy)
+    _check_file(material.academy, material.kind, file_name, size)
+    return Material.objects.create(
+        academy=material.academy,
+        course_id=material.course_id,
+        kind=material.kind,
+        title=material.title,
+        file_name=file_name,
+        size=size,
+        uploaded_by=actor,
+        replaces=material,
+    )
+
+
+def _finish_replacing(new: Material, actor) -> Material:
+    """The book keeps its name, its place in the course and everyone's progress."""
+    book = (
+        Material.objects.select_for_update(of=("self",))
+        .select_related("academy", "course")
+        .get(pk=new.replaces_id)
+    )
+    fields = ["file_name", "size", "page_count"]
+    before = audit.snapshot(book, fields)
+    for name in [*fields, "received"]:
+        setattr(book, name, getattr(new, name))
+    book.save(update_fields=[*fields, "received", "updated_at"])
+    audit.record(
+        "material.replaced", book, actor=actor, academy=book.academy, before=before,
+        after=audit.snapshot(book, fields),
+    )  # fmt: skip
+    source, target = files.path_of(new), files.path_of(book)
+    new.delete()
+    source.replace(target)  # last, so a problem above leaves the old file as it was
+    return book
+
+
+@transaction.atomic
+def set_cover(material: Material, upload) -> Material:
+    if files.viewer(material.file_name) != "pdf":
+        raise BusinessError("Only a PDF can have a cover.")
+    name, data = files.read_image(upload)
+    AcademySubscription.objects.select_for_update().get(academy=material.academy)
+    check_limit(material.academy, "storage", adding=len(data) / files.GB)
+    remove_cover(material)
+    cover = MaterialCover.objects.create(
+        academy=material.academy, material=material, file_name=name, size=len(data)
+    )
+    files.write_at(files.path_of(cover), 0, data)
+    return material
+
+
+def remove_cover(material: Material) -> None:
+    # One at a time, so that its file is removed too.
+    for cover in MaterialCover.objects.filter(material=material).select_related("academy"):
+        cover.delete()
 
 
 def _record_added(material: Material, actor) -> None:
@@ -217,7 +321,12 @@ def add_chunk(material: Material, offset: int, data: bytes, *, actor) -> Materia
     files.write_at(files.path_of(m), offset, data)
     m.received += len(data)
     m.ready = m.received == m.size
-    m.save(update_fields=["received", "ready", "updated_at"])
+    if m.ready and files.viewer(m.file_name) == "pdf":
+        m.page_count = files.pdf_pages(files.path_of(m), m.file_name)
+        m.size = m.received = files.gather_index(files.path_of(m), m.page_count)
+    if m.ready and m.replaces_id:
+        return _finish_replacing(m, actor)
+    m.save(update_fields=["size", "received", "ready", "page_count", "updated_at"])
     if m.ready:
         _record_added(m, actor)
     return m
@@ -231,6 +340,7 @@ def update_material(material: Material, **data) -> Material:
         and video.pk != material.pk
     ):
         raise BusinessError("Choose a recording from the same topic.")
+    _check_status(material.kind, data.get("status", material.status))
     for key, value in data.items():
         setattr(material, key, value)
     material.save(update_fields=[*data, "updated_at"])

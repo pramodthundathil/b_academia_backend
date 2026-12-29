@@ -1,7 +1,7 @@
 """Production. Fails at start-up when a required variable is missing."""
 
 from .base import *  # noqa: F403
-from .base import env
+from .base import MIDDLEWARE, REST_FRAMEWORK, env
 
 ALLOWED_HOSTS = [h.strip() for h in env("ALLOWED_HOSTS").split(",") if h.strip()]
 SITE_URL = env("SITE_URL").rstrip("/")
@@ -19,7 +19,13 @@ RAZOR_CHECKOUT_URL = env("RAZOR_CHECKOUT_URL")
 RAZOR_WEBHOOK_SECRET = env("RAZOR_WEBHOOK_SECRET")
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 
+# One proxy (Nginx) stands in front, and nothing else can reach gunicorn from outside, so the
+# visitor's address is the last one in X-Forwarded-For.
+MIDDLEWARE = ["common.middleware.VisitorAddressMiddleware", *MIDDLEWARE]
+REST_FRAMEWORK = {**REST_FRAMEWORK, "NUM_PROXIES": 1}
+
 SECURE_SSL_REDIRECT = True
+SECURE_REDIRECT_EXEMPT = [r"^api/v1/internal/"]  # signed calls that never leave this server
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True

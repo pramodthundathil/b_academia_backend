@@ -9,7 +9,7 @@ from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
 from api.views.base import TenantViewSet
 from api.views.courses import check_teaches
-from api.views.learn import open_course
+from api.views.learn import check_subject_access, open_course
 from api.work_serializers import (
     AssignmentSerializer,
     FeedbackInput,
@@ -134,6 +134,7 @@ def _mine(request, assignment_id):
         Assignment.objects.select_related("subject__course"), public_id=assignment_id
     )
     enrollment = open_course(request, found.subject.course.public_id)
+    check_subject_access(enrollment, found.subject_id)
     return get_object_or_404(selectors.my_assignments(enrollment), pk=found.pk), enrollment
 
 

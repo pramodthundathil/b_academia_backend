@@ -81,7 +81,16 @@ def answer(client, url, right=True, text="<p>Because</p>"):
 
 def time_passes(**by):
     for a in Attempt.objects.all_tenants():
-        for field in ("started_at", "ends_at", "opens_at", "closes_at"):
+        for field in (
+            "started_at",
+            "ends_at",
+            "opens_at",
+            "closes_at",
+            "submitted_at",
+            "marked_at",
+            "missed_at",
+            "rescheduled_at",
+        ):
             if value := getattr(a, field):
                 setattr(a, field, value - timedelta(**by))
         a.save()
@@ -169,7 +178,15 @@ def test_choices_are_marked_at_once(ready, make_exam):
     answer(ready, url, right=False)
     assert post(ready, url[8:-1] + "/submit").json()["status"] == "marked"
     assert ready.get(url).json()["score"] == "0.00"  # 0.5 off, but never below zero
-    assert status(ready, pk)["state"] == "open"  # one try left
+    waiting = status(ready, pk)
+    assert waiting["state"] == "cooldown"  # must wait 3 days before reattending
+    assert not waiting["can_start"] and not waiting["can_reattend"]
+    assert waiting["reattend_available_at"] is not None and waiting["reattend_wait_seconds"] > 0
+    assert post(ready, f"learn/exams/{pk}/start").status_code == 409
+
+    time_passes(days=3, minutes=1)
+    reopened = status(ready, pk)
+    assert reopened["state"] == "open" and reopened["can_start"] and reopened["can_reattend"]
     again = begin(ready, pk)
     answer(ready, again)
     post(ready, again[8:-1] + "/submit")
@@ -229,45 +246,367 @@ def test_answers_to_other_questions_are_refused(ready, make_exam, tenant, world)
 
 
 # --- asking for a time ---------------------------------------------------------------------
-def test_ask_for_a_time(ready, trainer, make_exam):
+def test_auto_approve_miss_after_30m_and_reschedule_needs_approval(
+    ready, trainer, make_exam, django_capture_on_commit_callbacks
+):
+    from django.core import mail
+
     pk = make_exam(needs_approval=True)
     assert status(ready, pk)["state"] == "request"
     assert post(ready, f"learn/exams/{pk}/start").status_code == 409
     ask = f"learn/exams/{pk}/request"
     past = {"wanted_at": (timezone.now() - timedelta(hours=1)).isoformat()}
     assert post(ready, ask, past).status_code == 409
+
+    # First application is auto-approved with a 30-minute start window.
     body = {"wanted_at": (timezone.now() + timedelta(hours=5)).isoformat(), "note": "Please"}
     assert post(ready, ask, body).status_code == 204
-    assert status(ready, pk)["state"] == "requested"
+    seen = status(ready, pk)
+    assert seen["state"] == "scheduled"
+    assert not seen["attempt"]["is_reschedule"]
     assert post(ready, ask, body).status_code == 409  # one at a time
+    assert post(ready, f"learn/exams/{pk}/start").status_code == 409  # too early
+
+    # Within 30 minutes after opens_at -> ready; after 30 minutes -> missed.
+    time_passes(hours=5, minutes=20)
+    assert status(ready, pk)["state"] == "ready"
+    assert ready.delete(f"/api/v1/learn/exams/{pk}/request/").status_code == 409
+    time_passes(minutes=15)
+    assert status(ready, pk)["state"] == "missed"
+    assert post(ready, f"learn/exams/{pk}/start").status_code == 409
+    assert ready.delete(f"/api/v1/learn/exams/{pk}/request/").status_code == 409
+
+    # Rescheduling after missing requires trainer approval.
+    mail.outbox.clear()
+    with django_capture_on_commit_callbacks(execute=True):
+        assert post(ready, ask, body).status_code == 204
+    seen = status(ready, pk)
+    assert seen["state"] == "requested" and seen["attempt"]["is_reschedule"]
+    # Cancelling a pending reschedule still requires approval on the next request.
+    assert ready.delete(f"/api/v1/learn/exams/{pk}/request/").status_code == 204
+    assert status(ready, pk)["state"] == "missed"
+    assert post(ready, ask, body).status_code == 204
+    assert status(ready, pk)["state"] == "requested"
+
     row = trainer.get("/api/v1/attempts/?status=requested").json()["results"][0]
     decide = f"attempts/{row['id']}/decide"
     assert post(trainer, decide, {"approve": False}).status_code == 400  # say why
-    assert post(trainer, decide, {"approve": False, "reply": "Busy"}).status_code == 204
+    with django_capture_on_commit_callbacks(execute=True):
+        assert post(trainer, decide, {"approve": False, "reply": "Busy"}).status_code == 204
     seen = status(ready, pk)
     assert seen["state"] == "declined" and seen["attempt"]["reply"] == "Busy"
+    assert len(mail.outbox) == 1 and "declined" in mail.outbox[0].subject.lower()
+
+    # Re-requesting after decline still requires approval.
     assert post(ready, ask, body).status_code == 204
-    assert post(trainer, decide, {"approve": True}).status_code == 204
+    assert status(ready, pk)["state"] == "requested"
+    with django_capture_on_commit_callbacks(execute=True):
+        assert post(trainer, decide, {"approve": True}).status_code == 204
     assert status(ready, pk)["state"] == "scheduled"
-    assert post(ready, f"learn/exams/{pk}/start").status_code == 409  # too early
-    time_passes(hours=6)
-    assert status(ready, pk)["state"] == "ready"
-    time_passes(hours=2)
-    assert status(ready, pk)["state"] == "missed"
-    assert post(ready, f"learn/exams/{pk}/start").status_code == 409
-    assert post(ready, ask, body).status_code == 204
-    assert post(trainer, decide, {"approve": True}).status_code == 204
-    time_passes(hours=5)
+    assert any("approved" in m.subject.lower() for m in mail.outbox)
+
+    time_passes(hours=5, minutes=10)
     begin(ready, pk)
     assert post(trainer, decide, {"approve": False, "reply": "x"}).status_code == 409
+
+
+def test_reschedule_scheduled_and_trainer_reschedule(
+    ready, trainer, make_exam, django_capture_on_commit_callbacks
+):
+    from django.core import mail
+
+    pk = make_exam(needs_approval=True)
+    # Not scheduled yet -> cannot reschedule.
+    initial = status(ready, pk)
+    assert initial["can_request"] and not initial["can_reschedule"]
+    t1 = (timezone.now() + timedelta(hours=5)).isoformat()
+    assert post(ready, f"learn/exams/{pk}/reschedule", {"wanted_at": t1}).status_code == 409
+
+    # Schedule first time -> auto-approved, now reschedule is available.
+    assert post(ready, f"learn/exams/{pk}/request", {"wanted_at": t1}).status_code == 204
+    seen = status(ready, pk)
+    assert seen["state"] == "scheduled" and seen["can_reschedule"]
+
+    # Student reschedules the scheduled exam -> moves to requested for trainer approval.
+    t2 = (timezone.now() + timedelta(hours=8)).isoformat()
+    r = post(ready, f"learn/exams/{pk}/reschedule", {"wanted_at": t2, "note": "Work conflict"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "requested" and body["is_reschedule"] and body["reschedule_count"] == 1
+    assert body["rescheduled_at"] is not None
+    assert status(ready, pk)["state"] == "requested" and status(ready, pk)["can_reschedule"]
+
+    # Trainer directly reschedules the attempt to a new time -> approved & email sent.
+    mail.outbox.clear()
+    t3 = (timezone.now() + timedelta(hours=10)).isoformat()
+    with django_capture_on_commit_callbacks(execute=True):
+        res = post(
+            trainer,
+            f"attempts/{body['id']}/reschedule",
+            {"opens_at": t3, "reply": "Confirmed new slot"},
+        )
+    assert res.status_code == 200
+    res_data = res.json()
+    assert res_data["status"] == "approved" and res_data["reschedule_count"] == 2
+    assert len(mail.outbox) == 1 and "approved" in mail.outbox[0].subject.lower()
+    assert status(ready, pk)["state"] == "scheduled"
+
+    # Trainer cannot reschedule an already-started attempt.
+    time_passes(hours=10, minutes=5)
+    begin(ready, pk)
+    t4 = (timezone.now() + timedelta(hours=12)).isoformat()
+    assert post(trainer, f"attempts/{body['id']}/reschedule", {"opens_at": t4}).status_code == 409
+
+
+def test_reattend_after_3_days_and_always_shown_in_exam_fields(ready, world, make_exam):
+    pk = make_exam(questions=(SINGLE, MANY))  # default max_attempts=1
+    expected_keys = {
+        "can_reschedule",
+        "can_reattend",
+        "reattend_wait_days",
+        "last_attended_at",
+        "reattend_available_at",
+        "reattend_wait_seconds",
+        "activities",
+    }
+
+    # Before attending, all fields are still present on both list and detail exam responses.
+    list_row = ready.get(f"{course_url(world)}exams/").json()["results"][0]
+    detail = status(ready, pk)
+    for payload in (list_row, detail):
+        assert expected_keys.issubset(payload)
+        assert payload["can_reattend"] is False
+        assert payload["reattend_wait_days"] == 3
+        assert payload["last_attended_at"] is None
+        assert payload["reattend_available_at"] is None
+        assert payload["reattend_wait_seconds"] == 0
+
+    # Attend and submit first attempt (wrong answers -> 0%).
+    url = begin(ready, pk)
+    answer(ready, url, right=False)
+    assert post(ready, url[8:-1] + "/submit").json()["status"] == "marked"
+
+    # Immediately after attending: reattend is blocked for 3 days, but fields are always shown.
+    after_list = ready.get(f"{course_url(world)}exams/").json()["results"][0]
+    after_detail = status(ready, pk)
+    for payload in (after_list, after_detail):
+        assert payload["state"] == "finished"
+        assert payload["can_reattend"] is False
+        assert payload["reattend_wait_days"] == 3
+        assert payload["last_attended_at"] is not None
+        assert payload["reattend_available_at"] is not None
+        assert 2 * 86400 < payload["reattend_wait_seconds"] <= 3 * 86400
+    assert post(ready, f"learn/exams/{pk}/reattend").status_code == 409
+
+    # Still blocked at 2 days 23 hours.
+    time_passes(days=2, hours=23)
+    assert not status(ready, pk)["can_reattend"]
+    assert post(ready, f"learn/exams/{pk}/reattend").status_code == 409
+
+    # After 3 full days: reattend becomes available even with max_attempts=1.
+    time_passes(hours=2)
+    available = status(ready, pk)
+    assert available["can_reattend"] is True
+    assert available["reattend_wait_seconds"] == 0
+    assert available["reattend_available_at"] is not None
+
+    reattend_res = post(ready, f"learn/exams/{pk}/reattend")
+    assert reattend_res.status_code == 200
+    reattend_data = reattend_res.json()
+    assert reattend_data["attempt"]["is_reattend"] is True
+    assert status(ready, pk)["state"] == "in_progress"
+    assert not status(ready, pk)["can_reattend"]
+
+    # Complete reattend with right answers -> best becomes 100%, used=2, 3-day cooldown restarts.
+    url2 = f"/api/v1/learn/attempts/{reattend_data['id']}/"
+    answer(ready, url2, right=True)
+    assert post(ready, url2[8:-1] + "/submit").json()["status"] == "marked"
+    done = status(ready, pk)
+    assert done["state"] == "finished" and done["used"] == 2 and done["best"]["percent"] == 100
+    assert not done["can_reattend"] and done["reattend_wait_seconds"] > 0
+
+
+def test_reattend_with_approval_and_reschedule_missed_reattend(ready, trainer, make_exam):
+    pk = make_exam(questions=(SINGLE, MANY), needs_approval=True)
+    t1 = (timezone.now() + timedelta(hours=2)).isoformat()
+    assert post(ready, f"learn/exams/{pk}/request", {"wanted_at": t1}).status_code == 204
+    time_passes(hours=2, minutes=5)
+    url = begin(ready, pk)
+    answer(ready, url, right=False)
+    post(ready, url[8:-1] + "/submit")
+
+    # Wait 3 days, then schedule reattend.
+    time_passes(days=3, minutes=5)
+    assert status(ready, pk)["can_reattend"] is True
+    assert post(ready, f"learn/exams/{pk}/reattend", {}).status_code == 409  # needs wanted_at
+    t2 = (timezone.now() + timedelta(hours=3)).isoformat()
+    r = post(ready, f"learn/exams/{pk}/reattend", {"wanted_at": t2, "note": "Retake"})
+    assert r.status_code == 200
+    seen = status(ready, pk)
+    assert seen["state"] == "scheduled" and seen["attempt"]["is_reattend"]
+    assert seen["can_reschedule"] and not seen["can_reattend"]
+
+    # Miss the scheduled reattend -> state is missed, student can reschedule it.
+    time_passes(hours=4)
+    missed = status(ready, pk)
+    assert missed["state"] == "missed" and missed["can_reschedule"] and not missed["can_reattend"]
+
+    t3 = (timezone.now() + timedelta(hours=5)).isoformat()
+    assert post(ready, f"learn/exams/{pk}/reschedule", {"wanted_at": t3}).status_code == 200
+    row = trainer.get("/api/v1/attempts/?status=requested").json()["results"][0]
+    assert row["is_reschedule"] and row["is_reattend"]
+    assert post(trainer, f"attempts/{row['id']}/decide", {"approve": True}).status_code == 204
+    time_passes(hours=5, minutes=5)
+    url2 = begin(ready, pk)
+    answer(ready, url2, right=True)
+    post(ready, url2[8:-1] + "/submit")
+    assert status(ready, pk)["best"]["percent"] == 100
+
+
+def test_exam_tracks_all_activities(ready, trainer, make_exam):
+    from common.models import AuditLog
+
+    pk = make_exam(needs_approval=True)
+    t1 = (timezone.now() + timedelta(hours=3)).isoformat()
+    t2 = (timezone.now() + timedelta(hours=6)).isoformat()
+    t3 = (timezone.now() + timedelta(hours=9)).isoformat()
+
+    # 1. Request and cancel (activity stays tracked even though waiting attempt was deleted).
+    r = post(ready, f"learn/exams/{pk}/request", {"wanted_at": t1, "note": "First"})
+    assert r.status_code == 204
+    assert ready.delete(f"/api/v1/learn/exams/{pk}/request/").status_code == 204
+
+    # 2. Request again, reschedule, trainer approves, start, submit, trainer marks.
+    assert post(ready, f"learn/exams/{pk}/request", {"wanted_at": t2}).status_code == 204
+    res = post(ready, f"learn/exams/{pk}/reschedule", {"wanted_at": t3, "note": "Need later"})
+    attempt_id = res.json()["id"]
+    dec = post(trainer, f"attempts/{attempt_id}/decide", {"approve": True, "reply": "OK"})
+    assert dec.status_code == 204
+
+    time_passes(hours=9, minutes=5)
+    url = begin(ready, pk)
+    answer(ready, url)
+    post(ready, url[8:-1] + "/submit")
+    sheet = trainer.get(f"/api/v1/attempts/{attempt_id}/").json()["questions"]
+    mark_body = {"answers": [{"question": sheet[2]["id"], "marks": "2"}]}
+    post(trainer, f"attempts/{attempt_id}/mark", mark_body)
+
+    # Student sees all activities in exam field and dedicated endpoint.
+    exam_data = status(ready, pk)
+    actions = [a["action"] for a in exam_data["activities"]]
+    assert actions == [
+        "marked",
+        "submitted",
+        "started",
+        "reminder_sent",
+        "approved",
+        "reschedule_requested",
+        "auto_approved",
+        "cancelled",
+        "auto_approved",
+    ]
+    paged = ready.get(f"/api/v1/learn/exams/{pk}/activities/").json()
+    assert paged["count"] == len(actions)
+
+    # Trainer sees all activities on exam endpoint, attempt detail, and attempt activities endpoint.
+    trainer_exam_acts = trainer.get(f"/api/v1/exams/{pk}/activities/").json()
+    assert trainer_exam_acts["count"] == len(actions)
+    attempt_detail = trainer.get(f"/api/v1/attempts/{attempt_id}/").json()
+    assert [a["action"] for a in attempt_detail["activities"]] == actions
+    assert trainer.get(f"/api/v1/attempts/{attempt_id}/activities/").json()["count"] == len(actions)
+    assert trainer.get(f"/api/v1/exams/{pk}/activities/?action=cancelled").json()["count"] == 1
+
+    # AuditLog also records lifecycle events.
+    audit_actions = set(AuditLog.objects.values_list("action", flat=True))
+    assert {
+        "exam.created",
+        "exam.published",
+        "exam.request_auto_approved",
+        "exam.request_cancelled",
+        "exam.reschedule_requested",
+        "exam.request_approved",
+        "exam.started",
+        "exam.submitted",
+        "exam.marked",
+    }.issubset(audit_actions)
 
 
 def test_take_a_request_back(ready, make_exam):
     pk = make_exam(needs_approval=True)
     body = {"wanted_at": (timezone.now() + timedelta(hours=5)).isoformat()}
     post(ready, f"learn/exams/{pk}/request", body)
+    assert status(ready, pk)["state"] == "scheduled"
     assert ready.delete(f"/api/v1/learn/exams/{pk}/request/").status_code == 204
     assert status(ready, pk)["state"] == "request"
+    # Re-applying after cancelling before start still auto-approves.
+    assert post(ready, f"learn/exams/{pk}/request", body).status_code == 204
+    assert status(ready, pk)["state"] == "scheduled"
+
+
+def test_exam_emails_before_after_and_missed(
+    ready, trainer, make_exam, django_capture_on_commit_callbacks
+):
+    from django.core import mail
+
+    from exams.tasks import process_exam_schedule
+
+    # 1. Reminder email sent 10 minutes before exam, once only; missed email sent after 30 mins.
+    pk = make_exam(needs_approval=True, questions=(SINGLE, MANY))
+    wanted = timezone.now() + timedelta(minutes=30)
+    mail.outbox.clear()
+    with django_capture_on_commit_callbacks(execute=True):
+        r = post(ready, f"learn/exams/{pk}/request", {"wanted_at": wanted.isoformat()})
+        assert r.status_code == 204
+    assert len(mail.outbox) == 0  # 30 mins away, too early for 10-min reminder
+
+    time_passes(minutes=22)  # now 8 mins before opens_at (within 10 mins)
+    with django_capture_on_commit_callbacks(execute=True):
+        first_run = process_exam_schedule()
+    assert first_run["reminders"] == 1
+    assert len(mail.outbox) == 1
+    assert "reminder" in mail.outbox[0].subject.lower()
+    with django_capture_on_commit_callbacks(execute=True):
+        second_run = process_exam_schedule()
+    assert second_run["reminders"] == 0
+    assert len(mail.outbox) == 1  # never duplicated
+
+    # 35 minutes after opens_at (> 30 min window) -> marked missed + missed email sent once.
+    time_passes(minutes=45)
+    with django_capture_on_commit_callbacks(execute=True):
+        miss_run = process_exam_schedule()
+    assert miss_run["missed"] == 1
+    assert len(mail.outbox) == 2
+    assert "missed" in mail.outbox[1].subject.lower()
+    assert status(ready, pk)["state"] == "missed"
+
+    # 2. Immediate reminder if < 10 minutes ahead, plus after-exam email on submit and mark.
+    pk2 = make_exam(questions=(SINGLE, MANY, {**WRITTEN, "marks": 2}))
+    mail.outbox.clear()
+    url = begin(ready, pk2)
+    answer(ready, url)
+    with django_capture_on_commit_callbacks(execute=True):
+        assert post(ready, url[8:-1] + "/submit").json()["status"] == "submitted"
+    assert len(mail.outbox) == 1
+    assert "submitted" in mail.outbox[0].subject.lower()
+
+    row = trainer.get("/api/v1/attempts/?status=submitted").json()["results"][0]
+    sheet = trainer.get(f"/api/v1/attempts/{row['id']}/").json()["questions"]
+    with django_capture_on_commit_callbacks(execute=True):
+        payload = {"answers": [{"question": sheet[2]["id"], "marks": "2"}]}
+        r = post(trainer, f"attempts/{row['id']}/mark", payload)
+        assert r.status_code == 200
+    assert len(mail.outbox) == 2
+    assert "completed" in mail.outbox[1].subject.lower() and "100%" in mail.outbox[1].body
+
+    # 3. Auto-approved request within 10 minutes sends reminder right away.
+    pk3 = make_exam(needs_approval=True, questions=(SINGLE,))
+    mail.outbox.clear()
+    soon = timezone.now() + timedelta(minutes=5)
+    with django_capture_on_commit_callbacks(execute=True):
+        r = post(ready, f"learn/exams/{pk3}/request", {"wanted_at": soon.isoformat()})
+        assert r.status_code == 204
+    assert len(mail.outbox) == 1
+    assert "reminder" in mail.outbox[0].subject.lower()
 
 
 # --- building it --------------------------------------------------------------------------
@@ -334,14 +673,24 @@ def test_other_academies_see_nothing(ready, world, make_exam, make_academy, api_
         q = Question.objects.first().public_id
     assert other.get("/api/v1/exams/").json()["count"] == 0
     assert other.get("/api/v1/attempts/").json()["count"] == 0
-    for what in (f"exams/{pk}", f"attempts/{attempt}"):
+    for what in (
+        f"exams/{pk}",
+        f"attempts/{attempt}",
+        f"exams/{pk}/activities",
+        f"attempts/{attempt}/activities",
+    ):
         assert other.get(f"/api/v1/{what}/").status_code == 404
     for what in (f"exams/{pk}", f"questions/{q}"):
         assert other.patch(f"/api/v1/{what}/", {"title": "x"}, format="json").status_code == 404
         assert other.delete(f"/api/v1/{what}/").status_code == 404
     body = {"exam": pk, "prompt": "x", **WRITTEN}
     assert post(other, "questions", body).status_code == 400
-    assert api_for(two, "student").get(f"/api/v1/learn/exams/{pk}/").status_code == 404
+    other_student = api_for(two, "student")
+    assert other_student.get(f"/api/v1/learn/exams/{pk}/").status_code == 404
+    assert other_student.get(f"/api/v1/learn/exams/{pk}/activities/").status_code == 404
+    resched_body = {"wanted_at": timezone.now().isoformat()}
+    assert post(other_student, f"learn/exams/{pk}/reschedule", resched_body).status_code == 404
+    assert post(other_student, f"learn/exams/{pk}/reattend").status_code == 404
     with tenant(two):
         for model in (Exam, Question, Attempt, Answer):
             assert not model.objects.exists()

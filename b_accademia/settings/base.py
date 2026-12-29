@@ -56,6 +56,8 @@ INSTALLED_APPS = [
     "assignments",
     "exams",
     "certificates",
+    "live",
+    "liveclass",
     "api",
     "adminpanel",
 ]
@@ -205,6 +207,8 @@ CELERY_TASK_ROUTES = {
     "common.tasks.*": {"queue": "notifications"},
     "home_auth.tasks.*": {"queue": "notifications"},
     "notifications.tasks.*": {"queue": "notifications"},
+    "exams.tasks.*": {"queue": "notifications"},
+    "live.tasks.*": {"queue": "notifications"},
 }
 CELERY_BEAT_SCHEDULE = {
     "subscription-lifecycle": {
@@ -215,7 +219,40 @@ CELERY_BEAT_SCHEDULE = {
         "task": "tenants.tasks.expire_enrollments",
         "schedule": crontab(hour=0, minute=40),
     },
+    "exam-schedule": {
+        "task": "exams.tasks.process_exam_schedule",
+        "schedule": 60.0,
+    },
+    "live-class-reminders": {
+        "task": "live.tasks.process_live_class_reminders",
+        "schedule": 60.0,
+    },
+    "end-overdue-live-classes": {
+        "task": "live.tasks.end_overdue_live_classes",
+        "schedule": 60.0,
+    },
+    "clear-old-live-events": {
+        "task": "live.tasks.clear_old_live_events",
+        "schedule": crontab(hour=1, minute=0),
+    },
 }
+
+# --- Live classes (Academia's own rooms, `realtime/`) -----------------------
+# Shared with the realtime service (RT_SECRET there). Empty turns Academia rooms off.
+LIVE_REALTIME_SECRET = os.environ.get("LIVE_REALTIME_SECRET", "").strip()
+if LIVE_REALTIME_SECRET and len(LIVE_REALTIME_SECRET) < 32:
+    raise ImproperlyConfigured("LIVE_REALTIME_SECRET must have at least 32 characters")
+LIVE_REALTIME_URL = os.environ.get("LIVE_REALTIME_URL", "http://127.0.0.1:7080").rstrip("/")
+# Where browsers open the room's connection when the service has an address of its own, such as
+# https://realtime.example.com. Empty: the web app's own address, which passes /rt on.
+LIVE_REALTIME_PUBLIC_URL = os.environ.get("LIVE_REALTIME_PUBLIC_URL", "").strip().rstrip("/")
+# Rooms stay small until load tests of the media server support more.
+# How long chat and other events of live classes are kept.
+LIVE_EVENT_DAYS = int(os.environ.get("LIVE_EVENT_DAYS", "90"))
+LIVE_MAX_PARTICIPANTS = int(os.environ.get("LIVE_MAX_PARTICIPANTS", "6"))
+# A teacher may add this many minutes to a running class, this many times.
+LIVE_EXTEND_MINUTES = int(os.environ.get("LIVE_EXTEND_MINUTES", "10"))
+LIVE_MAX_EXTENSIONS = int(os.environ.get("LIVE_MAX_EXTENSIONS", "2"))
 
 # --- Email ----------------------------------------------------------------
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
@@ -223,6 +260,7 @@ EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() == "true"
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false").lower() == "true"
 EMAIL_TIMEOUT = 10
 EMAIL_BACKEND = (
     "django.core.mail.backends.smtp.EmailBackend"
@@ -244,7 +282,7 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT") or BASE_DIR / "media")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

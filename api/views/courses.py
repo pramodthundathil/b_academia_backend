@@ -42,9 +42,9 @@ class CategoryViewSet(TenantViewSet):
         return Response(status=204)
 
 
-def topic_detail(topic: Topic, membership) -> dict:
+def topic_detail(topic: Topic, membership, find=selectors.materials) -> dict:
     """A topic with everything there is to watch and read in it."""
-    items = selectors.materials(topic=topic)[: services.MAX_ITEMS]
+    items = find(topic=topic)[: services.MAX_ITEMS]
     context = {"membership": membership}
     return {
         **TopicSerializer(topic).data,
@@ -219,11 +219,15 @@ class StudentPlanViewSet(TenantViewSet):
         "partial_update": "plan.manage",
         "destroy": "plan.manage",
     }
-    filters = {"course": "course__public_id", "active": "is_active"}
+    filters = {
+        "course": "course__public_id",
+        "subject": "subject__public_id",
+        "active": "is_active",
+    }
 
     def get_queryset(self):
         mine = selectors.courses_for(self.request.membership)
-        return StudentPlan.objects.filter(course__in=mine).select_related("course")
+        return StudentPlan.objects.filter(course__in=mine).select_related("course", "subject")
 
     def list(self, request):
         return self.paginated(self.filter_queryset(self.get_queryset()), StudentPlanSerializer)

@@ -1,6 +1,9 @@
+import io
+import os
 from datetime import timedelta
 from pathlib import Path
 
+import pikepdf
 import pytest
 from django.utils import timezone
 
@@ -8,7 +11,22 @@ from courses import files, services
 from courses.models import CourseTrainer, Lesson, Material, Subject, Topic
 from enrollments.services import enroll
 
-PDF = b"%PDF-1.7 " + b"x" * 91
+
+def make_pdf(pages=3, noise=0, **save) -> bytes:
+    """A PDF with "Page 1" and so on in it. `noise` puts that many random bytes on each page."""
+    out = io.BytesIO()
+    with pikepdf.new() as pdf:
+        for n in range(pages):
+            page = pdf.add_blank_page()
+            page.Contents = pdf.make_stream(b"%% Page %d" % (n + 1))
+            if noise:
+                page.obj.Noise = pdf.make_stream(os.urandom(noise))
+        pdf.save(out, **save)
+    return out.getvalue()
+
+
+PDF = make_pdf()
+SIZE = len(PDF)
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"v" * 988
 
 
@@ -52,7 +70,7 @@ def student_api(api_for, academy, make_member, topic, tenant):
     return api_for(academy, student)
 
 
-def start(api, topic, name="notes.pdf", size=100, kind="reference", **extra):
+def start(api, topic, name="notes.pdf", size=SIZE, kind="reference", **extra):
     body = {
         "course": str(topic[0].public_id),
         "topic": str(topic[1].public_id),
@@ -265,3 +283,14 @@ def test_queries_do_not_grow(api, student_api, topic, django_assert_num_queries)
     few = measure()
     add(22)
     assert measure() == few
+
+
+def test_my_courses_tell_archived_and_deleted_apart(student_api, api, topic):
+    course = f"/api/v1/courses/{topic[0].public_id}/"
+    mine = lambda: student_api.get("/api/v1/learn/courses/").json()["results"][0]  # noqa: E731
+    assert mine()["course_status"] == "published"
+    assert api.post(f"{course}archive/").status_code == 200
+    assert mine()["course_status"] == "archived"
+    assert api.delete(course).status_code == 204
+    row = mine()
+    assert row["course_status"] is None and row["course_id"] is None and row["course_deleted"]

@@ -1,9 +1,14 @@
+from datetime import timedelta
+
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
 from common.models import StoredFile, TenantOwnedModel
+
+REATTEND_COOLDOWN_DAYS = 3
+REATTEND_COOLDOWN = timedelta(days=REATTEND_COOLDOWN_DAYS)
 
 
 class Exam(TenantOwnedModel):
@@ -72,6 +77,7 @@ class Attempt(TenantOwnedModel):
         REQUESTED = "requested", "Time requested"
         APPROVED = "approved", "Time agreed"
         DECLINED = "declined", "Request declined"
+        MISSED = "missed", "Missed"
         STARTED = "started", "In progress"
         SUBMITTED = "submitted", "Waiting to be marked"
         MARKED = "marked", "Marked"
@@ -87,12 +93,19 @@ class Attempt(TenantOwnedModel):
 
     wanted_at = models.DateTimeField(null=True, blank=True)
     note = models.CharField(max_length=500, blank=True)
+    is_reschedule = models.BooleanField(default=False)
+    is_reattend = models.BooleanField(default=False)
+    rescheduled_at = models.DateTimeField(null=True, blank=True)
+    reschedule_count = models.PositiveSmallIntegerField(default=0)
     opens_at = models.DateTimeField(null=True, blank=True)
     closes_at = models.DateTimeField(null=True, blank=True)  # must be started by then
+    missed_at = models.DateTimeField(null=True, blank=True)
     reply = models.CharField(max_length=500, blank=True)
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
+    reminder_sent_at = models.DateTimeField(null=True, blank=True)
+    after_email_sent_at = models.DateTimeField(null=True, blank=True)
 
     started_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
@@ -117,6 +130,8 @@ class Attempt(TenantOwnedModel):
             models.Index(fields=["exam", "status", "-created_at"]),
             models.Index(fields=["enrollment", "-created_at"]),
             models.Index(fields=["status", "ends_at"]),
+            models.Index(fields=["status", "opens_at"]),
+            models.Index(fields=["status", "closes_at"]),
         ]
 
     def __str__(self):
@@ -154,3 +169,49 @@ class AnswerFile(StoredFile):
     FOLDER = "answers"
 
     answer = models.ForeignKey(Answer, on_delete=models.CASCADE, related_name="files")
+
+
+class ExamActivity(TenantOwnedModel):
+    """Full activity trail for one student's journey on an exam."""
+
+    class Action(models.TextChoices):
+        REQUESTED = "requested", "Time requested"
+        AUTO_APPROVED = "auto_approved", "Time auto-approved"
+        APPROVED = "approved", "Request approved"
+        DECLINED = "declined", "Request declined"
+        CANCELLED = "cancelled", "Request cancelled"
+        RESCHEDULE_REQUESTED = "reschedule_requested", "Reschedule requested"
+        RESCHEDULED = "rescheduled", "Exam rescheduled"
+        REMINDER_SENT = "reminder_sent", "Reminder sent"
+        MISSED = "missed", "Exam missed"
+        REATTEND_REQUESTED = "reattend_requested", "Reattend requested"
+        REATTEND_SCHEDULED = "reattend_scheduled", "Reattend scheduled"
+        REATTEND_STARTED = "reattend_started", "Reattend started"
+        STARTED = "started", "Exam started"
+        SUBMITTED = "submitted", "Exam submitted"
+        MARKED = "marked", "Exam marked"
+
+    exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name="activities")
+    enrollment = models.ForeignKey(
+        "enrollments.Enrollment", on_delete=models.CASCADE, related_name="exam_activities"
+    )
+    attempt = models.ForeignKey(
+        Attempt, null=True, blank=True, on_delete=models.SET_NULL, related_name="activities"
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    action = models.CharField(max_length=32, choices=Action.choices)
+    note = models.CharField(max_length=500, blank=True)
+    details = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["exam", "enrollment", "-created_at"]),
+            models.Index(fields=["exam", "-created_at"]),
+            models.Index(fields=["enrollment", "-created_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.action} on {self.exam_id} ({self.enrollment_id})"

@@ -12,21 +12,26 @@ from api.permissions import ANY_MEMBER
 from api.views.assignments import uploaded
 from api.views.base import TenantViewSet
 from api.views.courses import check_teaches
-from api.views.learn import open_course
+from api.views.learn import check_subject_access, open_course
 from api.work_serializers import (
     AnswersInput,
     AttemptRow,
     DecideInput,
+    ExamActivityRowSerializer,
+    ExamActivitySerializer,
     ExamSerializer,
     FileSerializer,
     MarkInput,
     MyAttemptSerializer,
     MyExamSerializer,
     QuestionSerializer,
+    ReattendInput,
     RequestInput,
+    RescheduleAttemptInput,
     paper,
 )
 from assignments.models import Submission
+from common import audit
 from common.exceptions import BusinessError
 from courses.models import Subject
 from courses.selectors import courses_for
@@ -45,6 +50,7 @@ class ExamViewSet(TenantViewSet):
         "destroy": "exam.update",
         "publish": "exam.publish",
         "unpublish": "exam.publish",
+        "activities": "exam.view",
     }
     search = ["title"]
     filters = {"course": "course__public_id"}
@@ -80,13 +86,14 @@ class ExamViewSet(TenantViewSet):
     def partial_update(self, request, public_id):
         exam = self.get_object()
         data = self.valid(ExamSerializer, instance=exam, partial=True)
-        services.update_exam(exam, **data)
+        services.update_exam(exam, actor=request.user, **data)
         return self._one()
 
     def destroy(self, request, public_id):
         exam = self.get_object()
         if has_progress(exam):
             raise BusinessError("Students have taken this exam. Unpublish it instead.")
+        audit.record("exam.deleted", exam, actor=request.user, academy=exam.academy)
         exam.delete()
         return Response(status=204)
 
@@ -99,6 +106,18 @@ class ExamViewSet(TenantViewSet):
     def unpublish(self, request, public_id):
         services.set_published(self.get_object(), False, actor=request.user)
         return self._one()
+
+    @action(detail=True, methods=["get"])
+    def activities(self, request, public_id):
+        exam = self.get_object()
+        rows = selectors.activities_for(request.membership, exam=exam)
+        if enrollment_id := request.query_params.get("enrollment"):
+            rows = rows.filter(enrollment__public_id=enrollment_id)
+        if action_name := request.query_params.get("action"):
+            rows = rows.filter(action=action_name)
+        if attempt_id := request.query_params.get("attempt"):
+            rows = rows.filter(attempt__public_id=attempt_id)
+        return self.paginated(rows, ExamActivityRowSerializer)
 
 
 class QuestionViewSet(TenantViewSet):
@@ -113,7 +132,9 @@ class QuestionViewSet(TenantViewSet):
         exam = data.pop("exam")
         check_teaches(request, exam.course)
         services.check_can_change_questions(exam)
-        return Response(QuestionSerializer(add_item(Question, exam, **data)).data, status=201)
+        q = add_item(Question, exam, **data)
+        audit.record("question.created", q, actor=request.user, academy=exam.academy)
+        return Response(QuestionSerializer(q).data, status=201)
 
     def partial_update(self, request, public_id):
         question = self.get_object()
@@ -121,10 +142,13 @@ class QuestionViewSet(TenantViewSet):
         s.is_valid(raise_exception=True)
         services.check_can_change_questions(question.exam)
         s.save()
+        audit.record(
+            "question.updated", question, actor=request.user, academy=question.exam.academy
+        )
         return Response(s.data)
 
     def destroy(self, request, public_id):
-        services.remove_question(self.get_object())
+        services.remove_question(self.get_object(), actor=request.user)
         return Response(status=204)
 
     @action(detail=True, methods=["post"])
@@ -135,6 +159,7 @@ class QuestionViewSet(TenantViewSet):
         question = self.get_object()
         services.check_can_change_questions(question.exam)
         move_item(question, step)
+        audit.record("question.moved", question, actor=request.user, academy=question.exam.academy)
         return Response(status=204)
 
 
@@ -145,7 +170,9 @@ class AttemptViewSet(TenantViewSet):
         "list": "exam.view",
         "retrieve": "exam.results_view",
         "decide": "exam_request.decide",
+        "reschedule": "exam_request.decide",
         "mark": "exam.grade",
+        "activities": "exam.view",
     }
     search = ["enrollment__student__user__full_name", "exam__title"]
     filters = {
@@ -163,10 +190,16 @@ class AttemptViewSet(TenantViewSet):
         a = self.get_object()
         begun = a.status in (Attempt.Status.SUBMITTED, Attempt.Status.MARKED)
         questions = paper(a, request.membership, key=True) if begun else []
-        return Response({**AttemptRow(a).data, "questions": questions})
+        activities = ExamActivitySerializer(
+            selectors.student_activities(a.exam, a.enrollment), many=True
+        ).data
+        return Response({**AttemptRow(a).data, "questions": questions, "activities": activities})
 
     def list(self, request):
-        services.submit_overdue(exam__course__in=courses_for(request.membership))
+        scope = {"exam__course__in": courses_for(request.membership)}
+        services.submit_overdue(**scope)
+        services.mark_missed_attempts(**scope)
+        services.send_due_reminders(**scope)
         return self.paginated(self.filter_queryset(self.get_queryset()), AttemptRow)
 
     def retrieve(self, request, public_id):
@@ -178,9 +211,24 @@ class AttemptViewSet(TenantViewSet):
         return Response(status=204)
 
     @action(detail=True, methods=["post"])
+    def reschedule(self, request, public_id):
+        attempt = services.reschedule_attempt(
+            self.get_object(), actor=request.user, **self.valid(RescheduleAttemptInput)
+        )
+        return Response(AttemptRow(attempt).data)
+
+    @action(detail=True, methods=["post"])
     def mark(self, request, public_id):
         services.mark(self.get_object(), actor=request.user, **self.valid(MarkInput))
         return self._one(request)
+
+    @action(detail=True, methods=["get"])
+    def activities(self, request, public_id):
+        a = self.get_object()
+        rows = selectors.activities_for(
+            request.membership, exam=a.exam, enrollment=a.enrollment
+        )
+        return self.paginated(rows, ExamActivityRowSerializer)
 
 
 # --- for students --------------------------------------------------------------------
@@ -190,6 +238,8 @@ class MyExamsView(APIView):
     def get(self, request, course_id):
         enrollment = open_course(request, course_id)
         services.submit_overdue(enrollment=enrollment)
+        services.mark_missed_attempts(enrollment=enrollment)
+        services.send_due_reminders(enrollment=enrollment)
         rows = selectors.my_exams(enrollment)
         if subject := request.query_params.get("subject"):
             covers = Exam.objects.filter(lessons__subject__public_id=subject)
@@ -204,10 +254,15 @@ class MyExamsView(APIView):
 
 def _mine(request, exam_id):
     found = get_object_or_404(
-        Exam.objects.filter(is_published=True).select_related("course"), public_id=exam_id
+        Exam.objects.filter(is_published=True).select_related("course").prefetch_related("lessons"),
+        public_id=exam_id,
     )
     enrollment = open_course(request, found.course.public_id)
+    for lesson in found.lessons.all():
+        check_subject_access(enrollment, lesson.subject_id)
     services.submit_overdue(enrollment=enrollment)
+    services.mark_missed_attempts(enrollment=enrollment)
+    services.send_due_reminders(enrollment=enrollment)
     return found, enrollment
 
 
@@ -237,6 +292,47 @@ class RequestView(APIView):
         return Response(status=204)
 
 
+class RescheduleView(APIView):
+    """Reschedule a requested, scheduled, ready, declined or missed exam."""
+
+    required = {"post": ANY_MEMBER}
+
+    def post(self, request, exam_id):
+        s = RequestInput(data=request.data)
+        s.is_valid(raise_exception=True)
+        attempt = services.reschedule(*_mine(request, exam_id), **s.validated_data)
+        return Response(MyAttemptSerializer(attempt).data)
+
+
+class ReattendView(APIView):
+    """Reattend an already-attended exam after the 3-day cooldown."""
+
+    required = {"post": ANY_MEMBER}
+
+    def post(self, request, exam_id):
+        s = ReattendInput(data=request.data)
+        s.is_valid(raise_exception=True)
+        attempt = services.reattend(*_mine(request, exam_id), **s.validated_data)
+        return Response(
+            {
+                "id": attempt.public_id,
+                "status": attempt.status,
+                "attempt": MyAttemptSerializer(attempt).data,
+            }
+        )
+
+
+class MyExamActivitiesView(APIView):
+    required = {"get": ANY_MEMBER}
+
+    def get(self, request, exam_id):
+        exam, enrollment = _mine(request, exam_id)
+        pages = DefaultPagination()
+        rows = selectors.student_activities(exam, enrollment)
+        page = pages.paginate_queryset(rows, request, view=self)
+        return pages.get_paginated_response(ExamActivitySerializer(page, many=True).data)
+
+
 class StartView(APIView):
     required = {"post": ANY_MEMBER}
 
@@ -247,12 +343,14 @@ class StartView(APIView):
 
 def _my_attempt(request, attempt_id) -> Attempt:
     a = get_object_or_404(
-        Attempt.objects.filter(
-            enrollment__student=request.membership, status__in=Attempt.TAKEN
-        ).select_related("exam__course"),
+        Attempt.objects.filter(enrollment__student=request.membership, status__in=Attempt.TAKEN)
+        .select_related("exam__course")
+        .prefetch_related("exam__lessons"),
         public_id=attempt_id,
     )
-    open_course(request, a.exam.course.public_id)
+    enrollment = open_course(request, a.exam.course.public_id)
+    for lesson in a.exam.lessons.all():
+        check_subject_access(enrollment, lesson.subject_id)
     services.submit_overdue(pk=a.pk)
     a.refresh_from_db(fields=["status", "score", "submitted_at", "marked_at"])
     return a
@@ -332,9 +430,14 @@ def marks_of(enrollment) -> dict:
     mine = Q(assignments__is_published=True)
     done = mine & Q(assignments__submissions__enrollment=enrollment)
     graded = done & Q(assignments__submissions__status=Submission.Status.GRADED)
+    subjects_qs = Subject.objects.filter(course=enrollment.course, is_published=True)
+    if enrollment.access_scope == "subjects":
+        unlocked_ids = enrollment.subject_accesses.exclude(payment_status="pending").values(
+            "subject_id"
+        )
+        subjects_qs = subjects_qs.filter(pk__in=unlocked_ids)
     subjects = (
-        Subject.objects.filter(course=enrollment.course, is_published=True)
-        .annotate(
+        subjects_qs.annotate(
             assignments_total=Count("assignments", filter=mine, distinct=True),
             handed_in=Count(
                 "assignments",

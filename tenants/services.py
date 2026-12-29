@@ -37,6 +37,13 @@ ACADEMY_FIELDS = [
     "name", "slug", "country", "timezone", "currency", "custom_domain",
     "legal_name", "gstin", "billing_address", "state",
 ]  # fmt: skip
+ACADEMY_AUDIT_FIELDS = [*ACADEMY_FIELDS, "razorpay_key_id"]
+ACADEMY_SAVE_FIELDS = [
+    *ACADEMY_AUDIT_FIELDS,
+    "razorpay_key_secret",
+    "razorpay_webhook_secret",
+    "updated_at",
+]
 PLAN_FIELDS = [
     "code", "name", "max_students", "max_trainers", "storage_gb",
     "live_hours_month", "transaction_fee_percent", "is_active",
@@ -127,15 +134,23 @@ def onboard_academy(
 @transaction.atomic
 def update_academy(academy: Academy, *, actor: User) -> Academy:
     """Save edits made on a form-bound instance."""
-    before = audit.snapshot(Academy.objects.get(pk=academy.pk), ACADEMY_FIELDS)
-    academy.save(update_fields=[*ACADEMY_FIELDS, "updated_at"])
+    existing = Academy.objects.get(pk=academy.pk)
+    before = {
+        **audit.snapshot(existing, ACADEMY_AUDIT_FIELDS),
+        "razorpay_configured": existing.is_razorpay_ready,
+    }
+    academy.save(update_fields=ACADEMY_SAVE_FIELDS)
+    after = {
+        **audit.snapshot(academy, ACADEMY_AUDIT_FIELDS),
+        "razorpay_configured": academy.is_razorpay_ready,
+    }
     audit.record(
         "academy.updated",
         academy,
         actor=actor,
         academy=academy,
         before=before,
-        after=audit.snapshot(academy, ACADEMY_FIELDS),
+        after=after,
     )
     return academy
 

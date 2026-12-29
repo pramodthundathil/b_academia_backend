@@ -37,8 +37,13 @@ def curriculum(course: Course):
 def materials(**where):
     """Files and links that have finished uploading."""
     return Material.objects.filter(ready=True, **where).select_related(
-        "academy", "topic", "uploaded_by", "related_video"
+        "academy", "topic", "course", "uploaded_by", "related_video", "cover__academy"
     )
+
+
+def published_materials(**where):
+    """What students may see of them."""
+    return materials(status=Material.Status.PUBLISHED, **where)
 
 
 def topic_count(course: Course) -> int:
