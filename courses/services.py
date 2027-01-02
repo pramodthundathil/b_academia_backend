@@ -7,7 +7,16 @@ from django.utils import timezone
 from common import audit
 from common.exceptions import BusinessError
 from courses import files
-from courses.models import Course, CourseTrainer, Lesson, Material, MaterialCover, Subject, Topic
+from courses.models import (
+    Course,
+    CourseImage,
+    CourseTrainer,
+    Lesson,
+    Material,
+    MaterialCover,
+    Subject,
+    Topic,
+)
 from courses.selectors import topic_count
 from rbac.models import Membership, Role
 from tenants.models import AcademySubscription
@@ -50,6 +59,38 @@ def update_course(course: Course, *, actor, **data) -> Course:
     return course
 
 
+def set_image(course: Course, upload, *, actor) -> None:
+    name, data = files.course_image(upload)  # before the lock, because it takes a moment
+    with transaction.atomic():
+        AcademySubscription.objects.select_for_update().get(academy=course.academy)
+        check_limit(course.academy, "storage", adding=len(data) / files.GB)
+        _clear_image(course)
+        image = CourseImage.objects.create(
+            academy=course.academy, course=course, file_name=name, size=len(data)
+        )
+        _record_image(course, actor, name)
+        files.write_at(files.path_of(image), 0, data)
+
+
+@transaction.atomic
+def remove_image(course: Course, *, actor) -> None:
+    if _clear_image(course):
+        _record_image(course, actor, "")
+
+
+def _clear_image(course: Course) -> bool:
+    image = CourseImage.objects.filter(course=course).select_related("academy").first()
+    if image:
+        image.delete()  # its file goes too
+    return image is not None
+
+
+def _record_image(course: Course, actor, name: str) -> None:
+    audit.record(
+        "course.image_changed", course, actor=actor, academy=course.academy, after={"image": name}
+    )
+
+
 @transaction.atomic
 def delete_course(course: Course, *, actor) -> None:
     from api.views.exams import marks_of
@@ -57,7 +98,9 @@ def delete_course(course: Course, *, actor) -> None:
     from progress.selectors import percent, required_counts, with_progress
 
     # Snapshot course/plan names and scorecard on enrollments so students & academy retain history
-    enrollments = list(with_progress(Enrollment.objects.filter(course=course).select_related("plan")))
+    enrollments = list(
+        with_progress(Enrollment.objects.filter(course=course).select_related("plan"))
+    )
     totals = required_counts([course.id])
     total = totals.get(course.id, 0)
     for enrollment in enrollments:

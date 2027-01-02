@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -58,6 +59,11 @@ def ready(student, world):
     for video in world.videos:
         finish(student, video)
     return student
+
+
+def mail_to(client):
+    """Emails to this person only: trainers have their own (tests/test_api_notifications.py)."""
+    return [m for m in mail.outbox if m.to == [client.member.user.email]]
 
 
 def status(client, pk):
@@ -249,8 +255,6 @@ def test_answers_to_other_questions_are_refused(ready, make_exam, tenant, world)
 def test_auto_approve_miss_after_30m_and_reschedule_needs_approval(
     ready, trainer, make_exam, django_capture_on_commit_callbacks
 ):
-    from django.core import mail
-
     pk = make_exam(needs_approval=True)
     assert status(ready, pk)["state"] == "request"
     assert post(ready, f"learn/exams/{pk}/start").status_code == 409
@@ -295,7 +299,8 @@ def test_auto_approve_miss_after_30m_and_reschedule_needs_approval(
         assert post(trainer, decide, {"approve": False, "reply": "Busy"}).status_code == 204
     seen = status(ready, pk)
     assert seen["state"] == "declined" and seen["attempt"]["reply"] == "Busy"
-    assert len(mail.outbox) == 1 and "declined" in mail.outbox[0].subject.lower()
+    subjects = [m.subject for m in mail_to(ready)]
+    assert subjects == ["Exam time requested: Final", "Exam time declined: Final"]
 
     # Re-requesting after decline still requires approval.
     assert post(ready, ask, body).status_code == 204
@@ -313,8 +318,6 @@ def test_auto_approve_miss_after_30m_and_reschedule_needs_approval(
 def test_reschedule_scheduled_and_trainer_reschedule(
     ready, trainer, make_exam, django_capture_on_commit_callbacks
 ):
-    from django.core import mail
-
     pk = make_exam(needs_approval=True)
     # Not scheduled yet -> cannot reschedule.
     initial = status(ready, pk)
@@ -546,8 +549,6 @@ def test_take_a_request_back(ready, make_exam):
 def test_exam_emails_before_after_and_missed(
     ready, trainer, make_exam, django_capture_on_commit_callbacks
 ):
-    from django.core import mail
-
     from exams.tasks import process_exam_schedule
 
     # 1. Reminder email sent 10 minutes before exam, once only; missed email sent after 30 mins.
@@ -557,26 +558,28 @@ def test_exam_emails_before_after_and_missed(
     with django_capture_on_commit_callbacks(execute=True):
         r = post(ready, f"learn/exams/{pk}/request", {"wanted_at": wanted.isoformat()})
         assert r.status_code == 204
-    assert len(mail.outbox) == 0  # 30 mins away, too early for 10-min reminder
+    # 30 mins away, too early for the 10-min reminder
+    assert [m.subject for m in mail_to(ready)] == ["Exam time approved: Final"]
+    mail.outbox.clear()
 
     time_passes(minutes=22)  # now 8 mins before opens_at (within 10 mins)
     with django_capture_on_commit_callbacks(execute=True):
         first_run = process_exam_schedule()
     assert first_run["reminders"] == 1
-    assert len(mail.outbox) == 1
-    assert "reminder" in mail.outbox[0].subject.lower()
+    assert len(mail_to(ready)) == 1
+    assert "reminder" in mail_to(ready)[0].subject.lower()
     with django_capture_on_commit_callbacks(execute=True):
         second_run = process_exam_schedule()
     assert second_run["reminders"] == 0
-    assert len(mail.outbox) == 1  # never duplicated
+    assert len(mail_to(ready)) == 1  # never duplicated
 
     # 35 minutes after opens_at (> 30 min window) -> marked missed + missed email sent once.
     time_passes(minutes=45)
     with django_capture_on_commit_callbacks(execute=True):
         miss_run = process_exam_schedule()
     assert miss_run["missed"] == 1
-    assert len(mail.outbox) == 2
-    assert "missed" in mail.outbox[1].subject.lower()
+    assert len(mail_to(ready)) == 2
+    assert "missed" in mail_to(ready)[1].subject.lower()
     assert status(ready, pk)["state"] == "missed"
 
     # 2. Immediate reminder if < 10 minutes ahead, plus after-exam email on submit and mark.
@@ -586,8 +589,8 @@ def test_exam_emails_before_after_and_missed(
     answer(ready, url)
     with django_capture_on_commit_callbacks(execute=True):
         assert post(ready, url[8:-1] + "/submit").json()["status"] == "submitted"
-    assert len(mail.outbox) == 1
-    assert "submitted" in mail.outbox[0].subject.lower()
+    assert len(mail_to(ready)) == 1
+    assert "submitted" in mail_to(ready)[0].subject.lower()
 
     row = trainer.get("/api/v1/attempts/?status=submitted").json()["results"][0]
     sheet = trainer.get(f"/api/v1/attempts/{row['id']}/").json()["questions"]
@@ -595,8 +598,8 @@ def test_exam_emails_before_after_and_missed(
         payload = {"answers": [{"question": sheet[2]["id"], "marks": "2"}]}
         r = post(trainer, f"attempts/{row['id']}/mark", payload)
         assert r.status_code == 200
-    assert len(mail.outbox) == 2
-    assert "completed" in mail.outbox[1].subject.lower() and "100%" in mail.outbox[1].body
+    assert len(mail_to(ready)) == 2
+    assert "completed" in mail_to(ready)[1].subject.lower() and "100%" in mail_to(ready)[1].body
 
     # 3. Auto-approved request within 10 minutes sends reminder right away.
     pk3 = make_exam(needs_approval=True, questions=(SINGLE,))
@@ -605,8 +608,8 @@ def test_exam_emails_before_after_and_missed(
     with django_capture_on_commit_callbacks(execute=True):
         r = post(ready, f"learn/exams/{pk3}/request", {"wanted_at": soon.isoformat()})
         assert r.status_code == 204
-    assert len(mail.outbox) == 1
-    assert "reminder" in mail.outbox[0].subject.lower()
+    assert len(mail_to(ready)) == 1
+    assert "reminder" in mail_to(ready)[0].subject.lower()
 
 
 # --- building it --------------------------------------------------------------------------

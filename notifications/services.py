@@ -5,7 +5,7 @@ from common import audit
 from common.background import run_in_background
 from common.exceptions import BusinessError
 from notifications.models import Announcement, Notification
-from notifications.tasks import send_announcement
+from notifications.tasks import send_announcement, send_notification_emails
 from tenants.models import Academy
 
 
@@ -68,6 +68,13 @@ def notify_members(
     if not rows:
         return []
     return Notification.objects.bulk_create(rows)
+
+
+def tell(memberships, *, email: bool = True, button: str = "Open", **message) -> None:
+    """An in-app notification, and the same words by email once the change is saved."""
+    ids = [n.pk for n in notify_members(memberships, **message)]
+    if ids and email:
+        transaction.on_commit(lambda: run_in_background(send_notification_emails, ids, button))
 
 
 def mark_read(notification: Notification) -> Notification:

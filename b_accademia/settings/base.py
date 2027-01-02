@@ -58,6 +58,10 @@ INSTALLED_APPS = [
     "certificates",
     "live",
     "liveclass",
+    "crm",
+    "ledger",
+    "hr",
+    "talent",
     "api",
     "adminpanel",
 ]
@@ -189,6 +193,13 @@ RAZOR_BASE_URL = os.environ.get("RAZOR_BASE_URL", "").rstrip("/")
 RAZOR_CHECKOUT_URL = os.environ.get("RAZOR_CHECKOUT_URL", "")
 RAZOR_WEBHOOK_SECRET = os.environ.get("RAZOR_WEBHOOK_SECRET", "")
 
+# --- Meta (leads from Facebook and Instagram ads) ----------------------------
+# One app for the whole platform, from developers.facebook.com. Empty: academies cannot connect.
+META_APP_ID = os.environ.get("META_APP_ID", "").strip()
+META_APP_SECRET = os.environ.get("META_APP_SECRET", "").strip()
+META_VERIFY_TOKEN = os.environ.get("META_VERIFY_TOKEN", "").strip()
+META_VERSION = os.environ.get("META_VERSION", "v27.0").strip()
+
 # --- Celery ---------------------------------------------------------------
 CELERY_BROKER_URL = os.environ.get("REDIS_URL_BROKER", "")
 CELERY_TASK_ALWAYS_EAGER = not CELERY_BROKER_URL
@@ -209,6 +220,8 @@ CELERY_TASK_ROUTES = {
     "notifications.tasks.*": {"queue": "notifications"},
     "exams.tasks.*": {"queue": "notifications"},
     "live.tasks.*": {"queue": "notifications"},
+    "crm.tasks.*": {"queue": "notifications"},
+    "hr.tasks.*": {"queue": "notifications"},
 }
 CELERY_BEAT_SCHEDULE = {
     "subscription-lifecycle": {
@@ -226,6 +239,22 @@ CELERY_BEAT_SCHEDULE = {
     "live-class-reminders": {
         "task": "live.tasks.process_live_class_reminders",
         "schedule": 60.0,
+    },
+    "crm-whatsapp-waiting": {
+        "task": "crm.tasks.deliver_waiting_whatsapp",
+        "schedule": 60.0,
+    },
+    "crm-meta-leads": {
+        "task": "crm.tasks.fetch_meta_leads",
+        "schedule": 60.0,
+    },
+    "crm-follow-up-reminders": {
+        "task": "crm.tasks.send_follow_up_reminders",
+        "schedule": 60.0,
+    },
+    "hr-daily-reminders": {
+        "task": "hr.tasks.send_daily_reminders",
+        "schedule": crontab(minute=5),  # each academy has its own morning
     },
     "end-overdue-live-classes": {
         "task": "live.tasks.end_overdue_live_classes",

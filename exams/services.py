@@ -26,6 +26,7 @@ from exams.models import (
     ExamActivity,
     Question,
 )
+from notifications import events
 
 START_WINDOW = timedelta(minutes=30)  # missing of exam: 30 minutes after start time
 REMINDER_LEAD = timedelta(minutes=10)  # send reminder email 10 minutes before exam
@@ -84,6 +85,7 @@ def _schedule_attempt_jobs(attempt: Attempt, *, immediate_reminder: bool) -> Non
     from exams.tasks import send_exam_reminder
 
     if immediate_reminder:
+        events.exam_starts_soon(attempt)
         transaction.on_commit(lambda aid=attempt.pk: run_in_background(send_exam_reminder, aid))
     if not settings.BACKGROUND_THREADS:
         return
@@ -274,6 +276,7 @@ def request_time(exam: Exam, enrollment: Enrollment, *, wanted_at, note: str) ->
             academy=exam.academy,
             reason=note,
         )
+        events.exam_time_requested(attempt)
         return attempt
 
     attempt.status = S.APPROVED
@@ -310,6 +313,7 @@ def request_time(exam: Exam, enrollment: Enrollment, *, wanted_at, note: str) ->
         actor=enrollment.student.user,
         academy=exam.academy,
     )
+    events.exam_time_booked(attempt, email=not immediate_reminder)
     _schedule_attempt_jobs(attempt, immediate_reminder=immediate_reminder)
     return attempt
 
@@ -375,6 +379,7 @@ def reschedule(exam: Exam, enrollment: Enrollment, *, wanted_at, note: str = "")
         after={"status": attempt.status, "wanted_at": attempt.wanted_at},
         reason=note,
     )
+    events.exam_time_requested(attempt)
     return attempt
 
 
@@ -450,6 +455,7 @@ def reschedule_attempt(attempt: Attempt, *, actor, opens_at, reply: str = "") ->
         after=after,
         reason=reply,
     )
+    events.exam_time_decided(a)
     _schedule_attempt_jobs(a, immediate_reminder=immediate_reminder)
     transaction.on_commit(lambda aid=a.pk: run_in_background(send_reschedule_decision_email, aid))
     return a
@@ -530,12 +536,10 @@ def decide_request(attempt: Attempt, *, actor, approve: bool, opens_at, reply: s
             details={"opens_at": a.opens_at},
         )
     audit.record(action, a, actor=actor, academy=a.academy, reason=reply)
+    events.exam_time_decided(a)
     if approve:
         _schedule_attempt_jobs(a, immediate_reminder=immediate_reminder)
-    if a.is_reschedule:
-        transaction.on_commit(
-            lambda aid=a.pk: run_in_background(send_reschedule_decision_email, aid)
-        )
+    transaction.on_commit(lambda aid=a.pk: run_in_background(send_reschedule_decision_email, aid))
     return a
 
 
@@ -667,6 +671,7 @@ def reattend(exam: Exam, enrollment: Enrollment, *, wanted_at=None, note: str = 
             actor=enrollment.student.user,
             academy=exam.academy,
         )
+        events.exam_time_booked(attempt, email=not immediate_reminder)
         _schedule_attempt_jobs(attempt, immediate_reminder=immediate_reminder)
         return attempt
 
@@ -761,9 +766,7 @@ def _submit_in_tenant(attempt_id: int) -> Attempt:
     auto_submitted = now > a.ends_at
     a.submitted_at = min(now, a.ends_at)
     _finish(a, [x.marks for x in rows])
-    should_email = a.after_email_sent_at is None
-    if should_email:
-        a.after_email_sent_at = now
+    a.after_email_sent_at = now
     a.save()
     _record_activity(
         a.exam,
@@ -803,8 +806,8 @@ def _submit_in_tenant(attempt_id: int) -> Attempt:
             academy=a.academy,
             after={"status": a.status, "score": a.score},
         )
-    if should_email:
-        transaction.on_commit(lambda aid=a.pk: run_in_background(send_after_exam_email, aid))
+    events.exam_submitted(a)
+    transaction.on_commit(lambda aid=a.pk: run_in_background(send_after_exam_email, aid))
     return a
 
 
@@ -853,9 +856,7 @@ def mark_missed_attempt(attempt_id: int) -> bool:
         return False
     a.status = S.MISSED
     a.missed_at = a.missed_at or now
-    should_email = a.after_email_sent_at is None
-    if should_email:
-        a.after_email_sent_at = now
+    a.after_email_sent_at = now
     a.save(update_fields=["status", "missed_at", "after_email_sent_at", "updated_at"])
     _record_activity(
         a.exam,
@@ -870,8 +871,8 @@ def mark_missed_attempt(attempt_id: int) -> bool:
         academy=a.academy,
         after={"status": S.MISSED, "missed_at": a.missed_at},
     )
-    if should_email:
-        transaction.on_commit(lambda aid=a.pk: run_in_background(send_missed_exam_email, aid))
+    events.exam_missed(a)
+    transaction.on_commit(lambda aid=a.pk: run_in_background(send_missed_exam_email, aid))
     return True
 
 
@@ -917,6 +918,7 @@ def queue_exam_reminder(attempt_id: int) -> bool:
         attempt=a,
         details={"opens_at": a.opens_at},
     )
+    events.exam_starts_soon(a)
     transaction.on_commit(lambda aid=a.pk: run_in_background(send_exam_reminder, aid))
     return True
 
@@ -981,5 +983,6 @@ def mark(attempt: Attempt, *, actor, answers: list[dict]) -> Attempt:
     )
     audit.record("exam.marked", a, actor=actor, academy=a.academy, before=before, after=after)
     if a.status == S.MARKED and before["status"] == S.SUBMITTED:
+        events.exam_marked(a)
         transaction.on_commit(lambda aid=a.pk: run_in_background(send_after_exam_email, aid))
     return a

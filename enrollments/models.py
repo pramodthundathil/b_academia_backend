@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.serializers.json import DjangoJSONEncoder
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
@@ -84,7 +85,8 @@ class Enrollment(TenantOwnedModel):
         related_name="enrollments",
     )
     plan_name = models.CharField(max_length=80, blank=True)
-    scorecard_snapshot = models.JSONField(null=True, blank=True)
+    # Holds ids, dates and decimals, which plain JSON cannot.
+    scorecard_snapshot = models.JSONField(null=True, blank=True, encoder=DjangoJSONEncoder)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
     access_scope = models.CharField(
         max_length=10, choices=AccessScope.choices, default=AccessScope.COURSE

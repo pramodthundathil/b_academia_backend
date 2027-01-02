@@ -21,7 +21,16 @@ _ACTIONS = {
     "billing": "plan.view plan.manage enrollment.view enrollment.create enrollment.extend "
     "enrollment.revoke payment.view payment.refund coupon.manage",
     "notification": "notification.send notification.template_manage",
+    "crm": "lead.view lead.view_all lead.create lead.update lead.assign lead.delete crm.manage",
     "report": "report.view report.export",
+    "hr": "employee.view_private employee.manage_private salary.view salary.manage payroll.view "
+    "payroll.run payroll.pay staff_leave.view staff_leave.decide staff_attendance.manage "
+    "expense.view expense.decide hr.manage approval.override hr_request.view "
+    "loan.view loan.manage letter.manage recruitment.manage performance.manage training.manage "
+    "asset.manage hr_notice.manage feedback.view",
+    "accounts": "books.view books.manage books.close books.export books.audit voucher.create "
+    "voucher.approve payout.view payout.approve payout.pay bill.manage invoice.manage "
+    "receipt.manage gst.manage bank.match",
 }
 
 CATALOG: dict[str, str] = {
@@ -52,6 +61,11 @@ DEFAULT_ROLES = [
             "progress.view_students",
             "report.view",
             "notification.send",
+            "lead.view",
+            "lead.view_all",
+            "lead.create",
+            "lead.update",
+            "lead.assign",
         ),
     ),
     (

@@ -19,6 +19,7 @@ from api.serializers import (
     StudentConfirmInput,
     StudentPayInput,
     WatchInput,
+    course_image_link,
 )
 from api.views.courses import topic_detail
 from common.exceptions import BusinessError
@@ -26,7 +27,7 @@ from courses import selectors
 from courses.models import Material, Topic
 from enrollments import payments as student_payments
 from enrollments.models import Enrollment, SubjectAccess
-from enrollments.selectors import has_subject_access, open_enrollment, payments_by
+from enrollments.selectors import has_subject_access, open_enrollment, payments_by, usable
 from progress import selectors as progress
 from progress.models import MaterialProgress
 from progress.services import mark_opened, record_reading, record_watched
@@ -39,9 +40,15 @@ class MyCoursesView(APIView):
         mine = (
             Enrollment.objects.filter(student=request.membership)
             .exclude(course__status="draft")
-            .select_related("student__user", "course", "plan", "academy")
+            .select_related("student__user", "course__image", "plan", "academy")
             .prefetch_related("subject_accesses__subject", "subject_accesses__plan")
+            # Said again because counting progress drops the usual order, which pages need.
+            .order_by("-created_at", "-id")
         )
+        if "usable" in request.query_params:
+            mine = usable(mine)
+        if text := request.query_params.get("search", "").strip()[:100]:
+            mine = mine.filter(course__title__icontains=text)
         pages = DefaultPagination()
         page = pages.paginate_queryset(progress.with_progress(mine), request, view=self)
         course_ids = [e.course_id for e in page if e.course_id is not None]
@@ -51,6 +58,7 @@ class MyCoursesView(APIView):
             {
                 **EnrollmentSerializer(e).data,
                 "description": e.course.description if e.course else "",
+                "image": course_image_link(e.course, request.membership),
                 "percent": progress.percent(
                     e.done, progress.required_total(e, totals, subject_totals)
                 ),
@@ -119,6 +127,7 @@ class MyCourseView(APIView):
                 "enrollment_id": enrollment.public_id,
                 "title": course.title,
                 "description": course.description,
+                "image": course_image_link(course, request.membership),
                 "access_expires_at": enrollment.access_expires_at,
                 **tree,
                 "materials": MaterialSerializer(items, many=True, context=context).data,

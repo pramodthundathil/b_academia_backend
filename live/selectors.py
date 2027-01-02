@@ -18,10 +18,19 @@ NEWEST_FIRST = "-id"
 LATE = timedelta(hours=3)
 
 
+def live_classes_in_scope(membership):
+    return LiveClass.objects.filter(course__in=courses_for(membership))
+
+
+def live_class_states() -> dict[str, Q]:
+    states = {str(s): Q(status=s) for s in LiveClass.Status}
+    return {**states, "recorded": Q(recording__ready=True)}
+
+
 def live_classes_for(membership):
     """Live classes in courses this trainer/staff member may view."""
     return (
-        LiveClass.objects.filter(course__in=courses_for(membership))
+        live_classes_in_scope(membership)
         .select_related(
             "academy",
             "course",

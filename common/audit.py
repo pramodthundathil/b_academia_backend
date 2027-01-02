@@ -54,6 +54,13 @@ def record(
     )
 
 
+def record_update(action: str, obj: Model, before: dict, *, actor, academy) -> None:
+    """Log what changed since `before`, a snapshot. Saving without a change is not logged."""
+    after = snapshot(obj, list(before))
+    if after != before:
+        record(action, obj, actor=actor, academy=academy, before=before, after=after)
+
+
 def save_and_record(obj: Model, prefix: str, fields: list[str], *, actor) -> Model:
     """Save a form-bound object and log what changed, as `<prefix>.created` or `.updated`."""
     is_new = obj.pk is None

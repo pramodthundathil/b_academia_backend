@@ -1,9 +1,10 @@
 from datetime import timedelta
 
-from django.db.models import Sum
+from django.db.models import DurationField, Exists, ExpressionWrapper, F, OuterRef, Q, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from courses.models import Material
+from courses.models import Course, Material
 from courses.selectors import courses_for, is_trainer
 from enrollments.models import Enrollment, Payment, SubjectAccess
 from rbac.models import Membership, Role
@@ -16,6 +17,18 @@ def enrollments_for(membership: Membership):
     if is_trainer(membership):
         qs = qs.filter(course__coursetrainer__trainer=membership)
     return qs
+
+
+def enrollment_states() -> dict[str, Q]:
+    return {
+        "unpaid": Q(
+            status=Enrollment.Status.ACTIVE,
+            payment_status__in=[
+                Enrollment.PaymentStatus.PENDING,
+                Enrollment.PaymentStatus.PARTIAL,
+            ],
+        ),
+    }
 
 
 def _subject_accesses(enrollment: Enrollment) -> list[SubjectAccess]:
@@ -55,6 +68,28 @@ def open_enrollment(student: Membership, course_id) -> Enrollment | None:
     return e if e and e.has_access else None
 
 
+def _paid_up(now) -> Q:
+    grace = ExpressionWrapper(
+        Coalesce(F("plan__grace_days"), 0) * Value(timedelta(days=1), DurationField()),
+        output_field=DurationField(),
+    )
+    lasts = Q(subscription_valid_until=None) | Q(subscription_valid_until__gte=Value(now) - grace)
+    return ~Q(payment_status="pending") & lasts
+
+
+def usable(enrollments):
+    """Those whose published course can be opened now: `Enrollment.has_access`, in the database."""
+    now = timezone.now()
+    subjects = SubjectAccess.objects.filter(_paid_up(now), enrollment=OuterRef("pk"))
+    by_subject = Q(access_scope=Enrollment.AccessScope.SUBJECTS)
+    return enrollments.filter(
+        (by_subject & Exists(subjects)) | (~by_subject & _paid_up(now)),
+        status=Enrollment.Status.ACTIVE,
+        access_expires_at__gt=now,
+        course__status="published",
+    )
+
+
 def may_open(member: Membership, material: Material) -> bool:
     """Asked each time a file is sent, so losing access also closes links already given out.
     Whether the lesson is unlocked is checked when the link is made."""
@@ -67,6 +102,14 @@ def may_open(member: Membership, material: Material) -> bool:
         return False
     topic = material.topic
     return topic is None or has_subject_access(enrollment, topic.lesson.subject_id)
+
+
+def may_see_course(member: Membership, course: Course) -> bool:
+    """Its picture, for one. A student sees it in My courses before paying and after it ends."""
+    if member.role.base_type != Role.BaseType.STUDENT:
+        return courses_for(member).filter(pk=course.pk).exists()
+    mine = Enrollment.objects.filter(student=member, course=course)
+    return mine.exclude(course__status=Course.Status.DRAFT).exists()
 
 
 def payments_by(student: Membership):

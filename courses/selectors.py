@@ -1,6 +1,6 @@
 from django.db.models import Count, Prefetch, Q
 
-from courses.models import Course, Material, Subject, Topic
+from courses.models import Course, CourseTrainer, Material, Subject, Topic
 from rbac.models import Membership, Role
 
 
@@ -11,10 +11,23 @@ def is_trainer(membership: Membership) -> bool:
 
 def courses_for(membership: Membership):
     """Courses this person may see: trainers see only the ones they teach."""
-    courses = Course.objects.select_related("category")
+    courses = Course.objects.select_related("category", "image")
     if is_trainer(membership):
         courses = courses.filter(coursetrainer__trainer=membership)
     return courses
+
+
+def with_trainers(path: str = "") -> Prefetch:
+    """Who teaches, for each row of a list. `path` leads to the course: "exam__course__"."""
+    trainers = CourseTrainer.objects.select_related("trainer__user").order_by("id")
+    return Prefetch(f"{path}coursetrainer_set", queryset=trainers)
+
+
+def trainer_names(course: Course | None) -> list[str]:
+    """Needs `with_trainers` when used for a list."""
+    if course is None:
+        return []
+    return [row.trainer.user.full_name for row in course.coursetrainer_set.all()]
 
 
 def with_counts(courses):

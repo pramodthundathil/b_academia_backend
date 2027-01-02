@@ -61,6 +61,7 @@ def test_trainer_schedules_live_class_notifies_only_unlocked_members(
         )
 
     mail.outbox.clear()
+    Notification.objects.all_tenants().delete()  # those about being enrolled
     when = (timezone.now() + timedelta(hours=2)).isoformat()
     with django_capture_on_commit_callbacks(execute=True):
         res = trainer.post(

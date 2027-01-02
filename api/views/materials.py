@@ -1,4 +1,6 @@
 from django.core import signing
+from django.db import transaction
+from django.db.models import F, Q
 from django.http import Http404
 from django.views.decorators.http import require_safe
 from rest_framework import exceptions, serializers
@@ -13,15 +15,22 @@ from api.serializers import (
     MaterialInput,
     ReplaceInput,
 )
-from api.views.base import TenantViewSet
+from api.views.base import SummaryMixin, TenantViewSet
 from assignments.models import SubmissionFile
 from certificates.models import CertificateImage
+from common import audit
 from common.context import tenant_context
 from courses import files, selectors, services
-from courses.models import Material, MaterialCover
-from enrollments.selectors import may_open
+from courses.models import CourseImage, Material, MaterialCover
+from enrollments.selectors import may_open, may_see_course
 from exams.models import AnswerFile
+from hr import inbox
+from hr.models import EmployeeDocument, ExpenseReceipt
+from ledger.models import BillFile, VoucherFile
 from rbac.models import Membership
+from rbac.selectors import role_permissions
+from talent import selectors as talent
+from talent.models import NoticeFile, Resume
 
 
 class PieceParser(BaseParser):
@@ -37,8 +46,9 @@ class CoverInput(serializers.Serializer):
     file = serializers.FileField()
 
 
-class MaterialViewSet(TenantViewSet):
+class MaterialViewSet(SummaryMixin, TenantViewSet):
     required = {
+        "summary": "course.view",
         "list": "course.view",
         "create": "material.upload",
         "chunk": "material.upload",
@@ -48,14 +58,32 @@ class MaterialViewSet(TenantViewSet):
         "cover": "material.upload",
     }
     search = ["title", "file_name", "topic__title"]
-    filters = {"course": "course__public_id", "kind": "kind", "status": "status"}
+    filters = {
+        "id": "public_id",
+        "course": "course__public_id",
+        "topic": "topic__public_id",
+        "subject": "topic__lesson__subject__public_id",
+        "kind": "kind",
+        "uploaded_by": "uploaded_by__memberships__public_id",
+        "status": "status",
+    }
     sortable = {"added": "created_at", "title": "title", "pages": "page_count", "size": "size"}
+    by_subject = [
+        "course__title",
+        "course_id",
+        # What belongs to the whole course comes first.
+        F("topic__lesson__subject__order").asc(nulls_first=True),
+        "topic__lesson__subject_id",
+    ]
+
+    def states(self):
+        return {str(s): Q(status=s) for s in Material.Status}
 
     def get_queryset(self):
         mine = selectors.courses_for(self.request.membership)
         if self.action in ("chunk", "destroy"):  # these also reach unfinished uploads
             return Material.objects.filter(course__in=mine).select_related("academy")
-        found = selectors.materials(course__in=mine)
+        found = selectors.materials(course__in=mine).select_related("topic__lesson__subject")
         if self.request.query_params.get("view") == "pdf":
             found = found.filter(file_name__iendswith=".pdf")
         return found
@@ -100,7 +128,12 @@ class MaterialViewSet(TenantViewSet):
     def partial_update(self, request, public_id):
         m = self.get_object()
         self._check_owner(m)
-        m = services.update_material(m, **self.valid(MaterialEdit, instance=m, partial=True))
+        data = self.valid(MaterialEdit, instance=m, partial=True)
+        before = audit.snapshot(m, list(data))
+        with transaction.atomic():
+            m = services.update_material(m, **data)
+            who = {"actor": request.user, "academy": request.academy}
+            audit.record_update("material.updated", m, before, **who)
         return Response(self._out(m).data)
 
     @action(detail=True, methods=["post"])
@@ -131,7 +164,20 @@ class MaterialViewSet(TenantViewSet):
 
 SENDABLE = {
     model._meta.label_lower: model
-    for model in (Material, MaterialCover, SubmissionFile, AnswerFile, CertificateImage)
+    for model in (
+        Material,
+        MaterialCover,
+        CourseImage,
+        SubmissionFile,
+        AnswerFile,
+        CertificateImage,
+        EmployeeDocument,
+        ExpenseReceipt,
+        Resume,
+        NoticeFile,
+        VoucherFile,
+        BillFile,
+    )
 }
 
 
@@ -163,6 +209,34 @@ def file(request, token):
     if isinstance(m, Material | MaterialCover):
         with tenant_context(m.academy_id):
             if not may_open(member, m if isinstance(m, Material) else m.material):
+                raise Http404
+    if isinstance(m, CourseImage):
+        with tenant_context(m.academy_id):
+            if not may_see_course(member, m.course):
+                raise Http404
+    if isinstance(m, EmployeeDocument | ExpenseReceipt):
+        owner = m if isinstance(m, EmployeeDocument) else m.claim
+        needed = "employee.view_private" if owner is m else "expense.view"
+        with tenant_context(m.academy_id):
+            is_own = owner.employee.membership_id == member.pk
+            if not is_own and needed not in role_permissions(member.role):
+                # Someone who has to decide about a claim needs its receipts.
+                if owner is m or not inbox.may_see_claim(member, owner):
+                    raise Http404
+    if isinstance(m, VoucherFile | BillFile):
+        owner = m.voucher if isinstance(m, VoucherFile) else m.bill
+        enough = {"books.view"}
+        if isinstance(m, BillFile):
+            enough.add("bill.manage" if owner.kind == "bill" else "invoice.manage")
+        with tenant_context(m.academy_id):
+            is_own = owner.by_user_id == member.user_id
+            if not is_own and enough.isdisjoint(role_permissions(member.role)):
+                if not inbox.may_see_paid(member, owner.public_id):
+                    raise Http404
+    if isinstance(m, Resume | NoticeFile):
+        with tenant_context(m.academy_id):
+            may_see = talent.may_see_resume if isinstance(m, Resume) else talent.may_see_notice
+            if not may_see(member, m):
                 raise Http404
     if not files.path_of(m).exists():
         raise Http404

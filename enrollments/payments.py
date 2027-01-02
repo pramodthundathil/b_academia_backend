@@ -180,7 +180,7 @@ def settle(target: Enrollment | SubjectAccess, payment: dict, *, actor: User | N
         return
 
     now = timezone.now()
-    Payment.objects.create(
+    received = Payment.objects.create(
         academy_id=e.academy_id,
         enrollment=e,
         subject_access=sa,
@@ -204,7 +204,12 @@ def settle(target: Enrollment | SubjectAccess, payment: dict, *, actor: User | N
             actor=actor,
             new=f"{sa.subject.title}: {reference}",
         )
-        services.send_access_email(e, subject_titles=[sa.subject.title])
+        services.tell_access(
+            e,
+            subject_titles=[sa.subject.title],
+            payments=[received],
+            until=sa.subscription_valid_until,
+        )
     else:
         e.payment_status = Enrollment.PaymentStatus.PAID
         e.starts_at = now
@@ -212,7 +217,7 @@ def settle(target: Enrollment | SubjectAccess, payment: dict, *, actor: User | N
         e.subscription_valid_until = add_months(now, e.plan.months) if e.plan.months else None
         e.save()
         services._log(e, "paid", actor=actor, new=reference)
-        services.send_access_email(e)
+        services.tell_access(e, payments=[received])
 
 
 def _flag(target: Enrollment | SubjectAccess, enrollment: Enrollment, payment: dict) -> None:

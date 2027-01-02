@@ -2,8 +2,10 @@ from rest_framework import serializers
 
 from common import richtext
 from common.gst import STATE_NAMES
+from common.models import AuditLog
 from courses import files
 from courses.models import Category, Course, Lesson, Material, Subject, Topic
+from courses.selectors import trainer_names
 from enrollments.models import Enrollment, EnrollmentLog, Payment, StudentPlan, SubjectAccess
 from progress.models import MaterialProgress
 from rbac.models import Membership, Role
@@ -184,19 +186,43 @@ class CategorySerializer(IdMixin, serializers.ModelSerializer):
         fields = ["id", "name"]
 
 
+def course_image_link(course: Course | None, membership) -> str:
+    """Empty when the course has no picture. Lists need the course's `image` selected."""
+    image = getattr(course, "image", None)
+    return files.link_for(image, membership, steady=True) if image else ""
+
+
 class CourseSerializer(IdMixin, serializers.ModelSerializer):
+    """Needs `membership` in the context: the link to the picture is signed for that person."""
+
     category = TenantField(Category, required=False, allow_null=True)
     category_name = serializers.CharField(source="category.name", read_only=True, default="")
     students = serializers.IntegerField(read_only=True, default=0)
+    image = serializers.SerializerMethodField()
 
     class Meta:
         model = Course
         fields = [
             "id", "title", "description", "category", "category_name", "level", "language",
             "status", "access_months", "pass_percentage", "certificate_enabled", "students",
-            "created_at",
+            "created_at", "image",
         ]  # fmt: skip
         read_only_fields = ["status", "created_at"]
+
+    def get_image(self, obj) -> str:
+        return course_image_link(obj, self.context["membership"])
+
+
+class CourseRow(CourseSerializer):
+    """For lists, with who teaches it."""
+
+    trainer_names = serializers.SerializerMethodField()
+
+    class Meta(CourseSerializer.Meta):
+        fields = [*CourseSerializer.Meta.fields, "trainer_names"]
+
+    def get_trainer_names(self, obj) -> list[str]:
+        return trainer_names(obj)
 
 
 class TopicSerializer(IdMixin, serializers.ModelSerializer):
@@ -233,6 +259,35 @@ class SubjectSerializer(IdMixin, serializers.ModelSerializer):
         fields = [
             "id", "course", "title", "description", "is_published", "is_sequential", "lessons",
         ]  # fmt: skip
+
+
+class SubjectRowSerializer(IdMixin, serializers.ModelSerializer):
+    course = serializers.CharField(source="course.title")
+    course_id = serializers.UUIDField(source="course.public_id")
+
+    class Meta:
+        model = Subject
+        fields = ["id", "title", "course", "course_id"]
+        read_only_fields = fields
+
+
+class LessonRowSerializer(IdMixin, serializers.ModelSerializer):
+    subject = serializers.CharField(source="subject.title")
+
+    class Meta:
+        model = Lesson
+        fields = ["id", "title", "subject"]
+        read_only_fields = fields
+
+
+class TopicRowSerializer(IdMixin, serializers.ModelSerializer):
+    lesson = serializers.CharField(source="lesson.title")
+    subject = serializers.CharField(source="lesson.subject.title")
+
+    class Meta:
+        model = Topic
+        fields = ["id", "title", "lesson", "subject"]
+        read_only_fields = fields
 
 
 class MaterialSerializer(IdMixin, serializers.ModelSerializer):
@@ -279,9 +334,13 @@ class LibraryMaterialSerializer(MaterialSerializer):
 
     course = serializers.CharField(source="course.title")
     course_id = serializers.UUIDField(source="course.public_id")
+    subject = serializers.CharField(source="topic.lesson.subject.title", default="")
+    subject_id = serializers.UUIDField(source="topic.lesson.subject.public_id", default=None)
 
     class Meta(MaterialSerializer.Meta):
-        fields = [*MaterialSerializer.Meta.fields, "course", "course_id"]
+        fields = [
+            *MaterialSerializer.Meta.fields, "course", "course_id", "subject", "subject_id",
+        ]  # fmt: skip
         read_only_fields = fields
 
 
@@ -441,6 +500,19 @@ class EnrollmentSerializer(IdMixin, serializers.ModelSerializer):
         return obj.plan.months is not None if obj.plan else False
 
 
+class EnrollmentRow(EnrollmentSerializer):
+    """For the academy's list, with who teaches the course."""
+
+    trainer_names = serializers.SerializerMethodField()
+
+    class Meta(EnrollmentSerializer.Meta):
+        fields = [*EnrollmentSerializer.Meta.fields, "trainer_names"]
+        read_only_fields = fields
+
+    def get_trainer_names(self, obj) -> list[str]:
+        return trainer_names(obj.course)
+
+
 class EnrollmentLogSerializer(IdMixin, serializers.ModelSerializer):
     by = serializers.CharField(source="by_user.full_name", default="")
 
@@ -564,6 +636,40 @@ class ProgressSerializer(IdMixin, serializers.ModelSerializer):
     def get_course(self, obj) -> str:
         e = obj.enrollment
         return e.course.title if e.course else e.course_title
+
+
+class AuditSerializer(IdMixin, serializers.ModelSerializer):
+    """One thing someone did. Needs `labels` in the context, from `audit_labels`."""
+
+    what = serializers.SerializerMethodField()
+    changes = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AuditLog
+        fields = ["id", "action", "what", "changes", "reason", "ip", "created_at"]
+        read_only_fields = fields
+
+    def get_what(self, obj) -> str:
+        # Work that was deleted since has no name any more, only numbers that mean nothing.
+        unnamed = {
+            "assignments.submission": "Deleted work",
+            "exams.attempt": "Deleted exam sitting",
+        }
+        found = self.context["labels"].get(obj.object_id)
+        return found or unnamed.get(obj.object_type, obj.object_label)
+
+    def get_changes(self, obj) -> list[dict]:
+        return [{"field": k, "old": old, "new": new} for k, old, new in obj.changes]
+
+
+class ActivitySerializer(ProgressSerializer):
+    """The same, in a list over several courses."""
+
+    course = serializers.CharField(source="material.course.title")
+
+    class Meta(ProgressSerializer.Meta):
+        fields = [*ProgressSerializer.Meta.fields, "course"]
+        read_only_fields = fields
 
 
 class StudentProgressSerializer(IdMixin, serializers.ModelSerializer):

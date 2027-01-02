@@ -8,6 +8,7 @@ from assignments.selectors import state
 from common.richtext import has_text
 from courses import files
 from courses.models import Course, Lesson, Subject
+from courses.selectors import trainer_names
 from exams import grades
 from exams.models import REATTEND_COOLDOWN_DAYS, Answer, Attempt, Exam, ExamActivity, Question
 
@@ -34,6 +35,7 @@ class AssignmentSerializer(IdMixin, serializers.ModelSerializer):
     subject_title = serializers.CharField(source="subject.title", read_only=True)
     lesson_title = serializers.CharField(source="lesson.title", read_only=True, default="")
     course_id = serializers.UUIDField(source="subject.course.public_id", read_only=True)
+    course_title = serializers.CharField(source="subject.course.title", read_only=True)
     instructions = RichTextField()
     handed_in = serializers.IntegerField(read_only=True, default=0)
     to_mark = serializers.IntegerField(read_only=True, default=0)
@@ -41,9 +43,9 @@ class AssignmentSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = Assignment
         fields = [
-            "id", "subject", "subject_title", "lesson", "lesson_title", "course_id", "title",
-            "instructions", "answer_type", "max_marks", "due_at", "allow_late", "is_published",
-            "handed_in", "to_mark",
+            "id", "subject", "subject_title", "lesson", "lesson_title", "course_id",
+            "course_title", "title", "instructions", "answer_type", "max_marks", "due_at",
+            "allow_late", "is_published", "handed_in", "to_mark",
         ]  # fmt: skip
 
     def validate(self, data):
@@ -61,25 +63,30 @@ class SubmissionRow(IdMixin, serializers.ModelSerializer):
     assignment = serializers.CharField(source="assignment.title")
     assignment_id = serializers.UUIDField(source="assignment.public_id")
     max_marks = serializers.IntegerField(source="assignment.max_marks")
+    course = serializers.CharField(source="assignment.subject.course.title")
+    course_id = serializers.UUIDField(source="assignment.subject.course.public_id")
+    trainer_names = serializers.SerializerMethodField()
+
+    def get_trainer_names(self, obj) -> list[str]:
+        return trainer_names(obj.assignment.subject.course)
 
     class Meta:
         model = Submission
         fields = [
-            "id", "student", "assignment", "assignment_id", "max_marks", "status", "submitted_at",
-            "is_late", "marks",
+            "id", "student", "course", "course_id", "trainer_names", "assignment",
+            "assignment_id", "max_marks", "status", "submitted_at", "is_late", "marks",
         ]  # fmt: skip
         read_only_fields = fields
 
 
 class SubmissionSerializer(SubmissionRow):
-    course_id = serializers.UUIDField(source="assignment.subject.course.public_id")
     instructions = serializers.CharField(source="assignment.instructions")
     files = FileSerializer(many=True)
     graded_by = serializers.CharField(source="graded_by.full_name", default="")
 
     class Meta(SubmissionRow.Meta):
         fields = [
-            *SubmissionRow.Meta.fields, "course_id", "instructions", "text", "files", "feedback",
+            *SubmissionRow.Meta.fields, "instructions", "text", "files", "feedback",
             "graded_by", "graded_at",
         ]  # fmt: skip
         read_only_fields = fields
@@ -172,6 +179,7 @@ class ExamLessonSerializer(IdMixin, serializers.ModelSerializer):
 
 class ExamSerializer(IdMixin, serializers.ModelSerializer):
     course = TenantField(Course)
+    course_title = serializers.CharField(source="course.title", read_only=True)
     lessons = TenantField(Lesson, many=True, allow_empty=False)
     instructions = RichTextField()
     questions_count = serializers.IntegerField(read_only=True, default=0)
@@ -186,9 +194,10 @@ class ExamSerializer(IdMixin, serializers.ModelSerializer):
     class Meta:
         model = Exam
         fields = [
-            "id", "course", "lessons", "title", "instructions", "duration_minutes",
-            "pass_percentage", "max_attempts", "needs_approval", "reattend_wait_days",
-            "is_published", "questions_count", "total_marks", "requests", "to_mark", "taken",
+            "id", "course", "course_title", "lessons", "title", "instructions",
+            "duration_minutes", "pass_percentage", "max_attempts", "needs_approval",
+            "reattend_wait_days", "is_published", "questions_count", "total_marks", "requests",
+            "to_mark", "taken",
         ]  # fmt: skip
         read_only_fields = ["is_published"]
         extra_kwargs = {"pass_percentage": {"required": False}}
@@ -199,9 +208,17 @@ class ExamSerializer(IdMixin, serializers.ModelSerializer):
         return data
 
     def to_representation(self, obj):
-        lessons = ExamLessonSerializer(obj.lessons.all(), many=True).data
+        covered = obj.lessons.all()
+        # The same choice as `with_first_subject`.
+        first = min((x.subject for x in covered), key=lambda s: (s.order, s.pk), default=None)
         out = super().to_representation(obj)
-        return {**out, "questions_count": out["questions_count"] or 0, "lessons": lessons}
+        return {
+            **out,
+            "questions_count": out["questions_count"] or 0,
+            "lessons": ExamLessonSerializer(covered, many=True).data,
+            "subject": first and first.public_id,
+            "subject_title": first.title if first else "",
+        }
 
 
 class QuestionSerializer(IdMixin, serializers.ModelSerializer):
@@ -251,13 +268,19 @@ class AttemptRow(IdMixin, serializers.ModelSerializer):
     student = serializers.CharField(source="enrollment.student.user.full_name")
     exam = serializers.CharField(source="exam.title")
     exam_id = serializers.UUIDField(source="exam.public_id")
+    course = serializers.CharField(source="exam.course.title")
     course_id = serializers.UUIDField(source="exam.course.public_id")
+    trainer_names = serializers.SerializerMethodField()
+
+    def get_trainer_names(self, obj) -> list[str]:
+        return trainer_names(obj.exam.course)
 
     class Meta:
         model = Attempt
         fields = [
-            "id", "student", "exam", "exam_id", "course_id", "status", "wanted_at", "note",
-            "is_reschedule", "is_reattend", "rescheduled_at", "reschedule_count",
+            "id", "student", "exam", "exam_id", "course", "course_id", "trainer_names",
+            "status", "wanted_at", "note", "is_reschedule", "is_reattend", "rescheduled_at",
+            "reschedule_count",
             "opens_at", "closes_at", "missed_at", "reply", "started_at", "submitted_at",
             "score", "max_score", "percent", "passed",
         ]  # fmt: skip

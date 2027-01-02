@@ -19,6 +19,7 @@ from common import audit
 from common.exceptions import BusinessError
 from home_auth import services
 from home_auth.models import User
+from hr.models import Employee
 from rbac.selectors import active_memberships, role_permissions
 
 SELECT_SALT = "academy-selection"
@@ -237,6 +238,7 @@ class MeView(APIView):
                 "user": {"full_name": m.user.full_name, "email": m.user.email},
                 "role": {"name": m.role.name, "base_type": m.role.base_type},
                 "permissions": sorted(role_permissions(m.role)),
+                "is_employee": Employee.objects.filter(membership=m).exists(),
                 "academy": {
                     **AcademySerializer(m.academy).data,
                     **BrandingSerializer(m.academy.branding).data,

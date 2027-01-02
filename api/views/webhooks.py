@@ -1,9 +1,12 @@
+import hmac
 import json
 
+from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
+from crm import meta, meta_leads, whatsapp, whatsapp_api
 from enrollments import payments as student_payments
 from live import native
 from liveclass import recordings
@@ -98,3 +101,50 @@ def _to_recorder(handle, *args):
         return HttpResponse(status=404)
     except recordings.Refused:
         return HttpResponse(status=400)
+
+
+@csrf_exempt  # proved by Meta's signature instead
+def meta_webhook(request):
+    """GET: Meta checks that this address is ours. POST: new leads from Facebook and Instagram."""
+    if not meta.is_ready():
+        return HttpResponse(status=404)
+    if request.method == "GET":
+        return _meta_handshake(request, settings.META_VERIFY_TOKEN)
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    if not meta.signature_ok(request.body, request.headers.get("X-Hub-Signature-256", "")):
+        return HttpResponse(status=403)
+    try:
+        found = meta.new_leads(request.body)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return HttpResponse(status=400)
+    if found:
+        meta_leads.note_new(found)
+    return HttpResponse(status=200)
+
+
+def _meta_handshake(request, verify_token: str) -> HttpResponse:
+    given = request.GET.get("hub.verify_token", "")
+    if not hmac.compare_digest(given.encode(), verify_token.encode()):
+        return HttpResponse(status=403)
+    return HttpResponse(request.GET.get("hub.challenge", ""), content_type="text/plain")
+
+
+@csrf_exempt  # proved by the signature of the academy's own Meta app instead
+def whatsapp_webhook(request, token):
+    """Messages to one academy's WhatsApp number, and what became of those it sent."""
+    account = whatsapp.account_for(token)
+    if account is None:
+        return HttpResponse(status=404)
+    if request.method == "GET":
+        return _meta_handshake(request, account.verify_token)
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    if not whatsapp_api.signature_ok(request.body, signature, account.app_secret):
+        return HttpResponse(status=403)
+    try:
+        whatsapp.take(account, json.loads(request.body))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return HttpResponse(status=400)
+    return HttpResponse(status=200)

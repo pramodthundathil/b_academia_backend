@@ -26,9 +26,13 @@ def default_role(kind: str) -> Role:
 
 @transaction.atomic
 def add_people(
-    academy, *, actor: Membership, kind: str, people: list[dict], role: Role | None = None
-) -> list[Membership]:
-    """Invite one or many people. All or nothing."""
+    academy, *, actor: Membership, kind: str, people: list[dict], role: Role | None = None,
+    employee=None,
+) -> list[Membership]:  # fmt: skip
+    """Invite one or many people. All or nothing. Trainers and staff get an HR record, unless
+    `employee` is the one they have already."""
+    from hr.people import employ
+
     role = role or default_role(kind)
     if role.base_type not in PEOPLE[kind]:
         raise BusinessError("This role cannot be used here.")
@@ -60,6 +64,8 @@ def add_people(
             academy=academy,
             after={"email": email, "role": role.name},
         )
+        if kind != "student":
+            employ(membership, employee=employee)
         queue_invite(membership)
         created.append(membership)
     return created

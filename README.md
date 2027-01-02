@@ -58,4 +58,5 @@ pieces of 8 MB: a proxy in front must allow that much per request.
 | `api` | JWT API for the React app, under `/api/v1/` |
 | `courses` | Courses, curriculum, trainers on a course |
 | `enrollments` | Fee plans, enrolments, student payments, access rules |
+| `crm` | Each academy's leads, stages, calls, follow-ups and integrations |
 | `common` | Base models, tenant scoping, audit log, email |

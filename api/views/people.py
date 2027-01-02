@@ -1,14 +1,19 @@
 import csv
 import io
 
-from django.db.models import Count
+from django.db.models import Count, F, Q
+from django.shortcuts import get_object_or_404
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from api.live_serializers import StudentClassSerializer
+from api.permissions import can
 from api.serializers import (
+    ActivitySerializer,
     AssignRoleInput,
+    AuditSerializer,
     EditPersonInput,
     MemberSerializer,
     NewPersonInput,
@@ -18,6 +23,8 @@ from api.serializers import (
 )
 from api.views.base import TenantViewSet
 from courses.selectors import is_trainer
+from progress import selectors as progress
+from progress import student_report, trainer_report
 from rbac import members
 from rbac.catalog import CATALOG
 from rbac.models import Role
@@ -98,12 +105,89 @@ class StaffViewSet(PeopleViewSet):
 
 class TrainerViewSet(PeopleViewSet):
     kind = "trainer"
-    required = _required("trainer")
+    required = {
+        **_required("trainer"),
+        "summary": "trainer.view",  # each part needs its own permission as well
+        "courses": "course.view",
+        "students": "progress.view_students",
+        "audit": "report.view",
+    }
+
+    def _trainer(self):
+        if not can(self.request, "trainer.view"):
+            raise PermissionDenied
+        # Not get_object(): that would use ?search= to look for the trainer.
+        return get_object_or_404(self.get_queryset(), public_id=self.kwargs["public_id"])
+
+    @action(detail=True, methods=["get"])
+    def summary(self, request, public_id):
+        """The numbers on a trainer's page. A part the reader may not see is left out."""
+        trainer, reader = self._trainer(), request.membership
+        taught = trainer_report.taught_by(reader, trainer)
+        data = {}
+        if can(request, "course.view"):
+            data["courses"] = trainer_report.course_totals(taught)
+            data["files"] = trainer_report.file_totals(reader, trainer)
+        if can(request, "live.view"):
+            data["classes"] = trainer_report.class_totals(reader, trainer)
+        if can(request, "progress.view_students"):
+            data["students"] = trainer_report.student_totals(taught)
+        if can(request, "assignment.view"):
+            data["assignments"] = trainer_report.assignment_totals(taught, trainer)
+        if can(request, "exam.view"):
+            data["exams"] = trainer_report.exam_totals(taught, trainer)
+        return Response(data)
+
+    @action(detail=True, methods=["get"])
+    def courses(self, request, public_id):
+        trainer = self._trainer()
+        taught = trainer_report.taught_by(request.membership, trainer)
+        page = self.paginate_queryset(trainer_report.courses(taught))
+        return self.get_paginated_response(trainer_report.course_rows(page, trainer))
+
+    @action(detail=True, methods=["get"])
+    def students(self, request, public_id):
+        taught = trainer_report.taught_by(request.membership, self._trainer())
+        rows = trainer_report.students(request.membership, taught)
+        if text := request.query_params.get("search", "").strip()[:100]:
+            rows = rows.filter(
+                Q(student__user__full_name__icontains=text)
+                | Q(student__user__email__icontains=text)
+                | Q(course__title__icontains=text)
+            )
+        ordering = request.query_params.get("ordering", "")
+        active = F("last_active")
+        order = {
+            "active": active.asc(nulls_first=True),
+            "-active": active.desc(nulls_last=True),
+            "-student": "-student__user__full_name",
+        }.get(ordering, "student__user__full_name")
+        page = self.paginate_queryset(rows.order_by(order, "id"))
+        found = student_report.course_rows(page)
+        for row, e in zip(found, page, strict=True):
+            row["student"] = e.student.user.full_name
+            row["student_id"] = e.student.public_id
+            row["student_email"] = e.student.user.email
+        return self.get_paginated_response(found)
+
+    @action(detail=True, methods=["get"])
+    def audit(self, request, public_id):
+        area = request.query_params.get("area", "")
+        page = self.paginate_queryset(trainer_report.audit_log(self._trainer(), area))
+        context = {"labels": trainer_report.audit_labels(page)}
+        return self.get_paginated_response(AuditSerializer(page, many=True, context=context).data)
 
 
 class StudentViewSet(PeopleViewSet):
     kind = "student"
-    required = {**_required("student"), "import_csv": "student.import"}
+    required = {
+        **_required("student"),
+        "import_csv": "student.import",
+        "summary": "student.view",  # each part needs its own permission as well
+        "courses": "progress.view_students",
+        "activity": "progress.view_students",
+        "attendance": "live.attendance_view",
+    }
 
     def get_queryset(self):
         students = super().get_queryset()
@@ -111,6 +195,59 @@ class StudentViewSet(PeopleViewSet):
             mine = self.request.membership
             students = students.filter(enrollments__course__coursetrainer__trainer=mine).distinct()
         return students
+
+    def _enrollments(self):
+        """Of this student, those the reader may see."""
+        # Not get_object(): that would use ?search= and ?status= to look for the student.
+        student = get_object_or_404(self.get_queryset(), public_id=self.kwargs["public_id"])
+        return student_report.student_enrollments(self.request.membership, student)
+
+    def _search(self, rows, *fields):
+        text = self.request.query_params.get("search", "").strip()[:100]
+        match = Q()
+        for field in fields if text else ():
+            match |= Q(**{f"{field}__icontains": text})
+        return rows.filter(match)
+
+    @action(detail=True, methods=["get"])
+    def summary(self, request, public_id):
+        """The numbers on a student's page. A part the reader may not see is left out. Fees are
+        for the academy only, whatever a trainer's role allows."""
+        mine = self._enrollments()
+        data = {}
+        if can(request, "progress.view_students"):
+            data["progress"] = student_report.progress_totals(mine)
+        if can(request, "exam.view"):
+            data["exams"] = student_report.exam_totals(mine)
+        if can(request, "assignment.view"):
+            data["assignments"] = student_report.assignment_totals(mine)
+        if can(request, "live.attendance_view"):
+            data["attendance"] = student_report.attendance_totals(mine)
+        if can(request, "payment.view") and not is_trainer(request.membership):
+            data["fees"] = student_report.fee_totals(mine)
+        return Response(data)
+
+    @action(detail=True, methods=["get"])
+    def courses(self, request, public_id):
+        page = self.paginate_queryset(progress.with_progress(self._enrollments()))
+        return self.get_paginated_response(student_report.course_rows(page))
+
+    @action(detail=True, methods=["get"])
+    def activity(self, request, public_id):
+        rows = self._search(
+            student_report.activity(self._enrollments()),
+            "material__title",
+            "material__course__title",
+        )
+        return self.paginated(rows, ActivitySerializer)
+
+    @action(detail=True, methods=["get"])
+    def attendance(self, request, public_id):
+        rows = student_report.attendance(self._enrollments())
+        rows = self._search(rows, "title", "course__title")
+        if status := request.query_params.get("status"):
+            rows = rows.filter(result=status)
+        return self.paginated(rows, StudentClassSerializer)
 
     @action(detail=False, methods=["post"], url_path="import")
     def import_csv(self, request):
@@ -159,10 +296,16 @@ class RoleViewSet(TenantViewSet):
         "destroy": "role.delete",
     }
     search = ["name"]
+    filters = {"id": "public_id"}
 
     def get_queryset(self):
+        roles = Role.objects.all()
+        if self.request.query_params.get("for") == "staff":
+            roles = roles.exclude(base_type__in=[Role.BaseType.STUDENT, Role.BaseType.TRAINER])
+        elif self.request.query_params.get("for") == "work":
+            roles = roles.exclude(base_type=Role.BaseType.STUDENT)
         return (
-            Role.objects.annotate(people=Count("membership"))
+            roles.annotate(people=Count("membership"))
             .prefetch_related("permissions")
             .order_by("-is_system", "id")
         )

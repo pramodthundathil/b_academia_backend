@@ -5,12 +5,11 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.formats import date_format
 
-from common.background import run_in_background
 from common.dates import add_months
 from common.exceptions import BusinessError
-from common.tasks import send_email
 from courses.models import Course, Subject
 from enrollments.models import Enrollment, EnrollmentLog, Payment, StudentPlan, SubjectAccess
+from notifications import events
 from rbac.models import Membership, Role
 
 Status = Enrollment.Status
@@ -49,14 +48,14 @@ def _take_payment(
     reference: str,
     subject_access: SubjectAccess | None = None,
     amount: Decimal | None = None,
-) -> None:
+) -> Payment | None:
     """The amount always comes from the plan/subject access, never from the browser."""
     due = plan.price if amount is None else amount
     if not due:
-        return
+        return None
     if method not in Payment.MANUAL_METHODS or not reference.strip():
         raise BusinessError("Enter how it was paid and the receipt reference.")
-    Payment.objects.create(
+    return Payment.objects.create(
         academy_id=enrollment.academy_id,
         enrollment=enrollment,
         subject_access=subject_access,
@@ -92,29 +91,46 @@ def sync_enrollment_payment_status(enrollment: Enrollment) -> None:
     enrollment.save(update_fields=["payment_status", "updated_at"])
 
 
-def send_access_email(
-    enrollment: Enrollment, *, subject_titles: list[str] | None = None, pending: bool = False
+def tell_access(
+    enrollment: Enrollment,
+    *,
+    subject_titles: list[str] | None = None,
+    pending: bool = False,
+    payments: list[Payment | None] | None = None,
+    until=None,
 ) -> None:
-    to = enrollment.student.user.email
-    name = enrollment.student.user.get_short_name()
-    course = enrollment.course
-    academy = enrollment.academy
+    """Tell the student they can start, or that a fee is waiting. A payment is also a receipt."""
+    course, academy = enrollment.course, enrollment.academy
     what = f"{', '.join(subject_titles)} in {course.title}" if subject_titles else course.title
+    taken = [p for p in payments or [] if p]
     if pending:
-        subject = f"Complete payment for {course.title}"
-        heading = f"Payment pending for {course.title}"
-        body = (
-            f"Hi {name},\n\n{academy.name} has added you to {what}. "
-            "Sign in to your student account and pay via Razorpay to unlock access."
+        events.access_changed(
+            enrollment,
+            title=f"Complete payment for {course.title}",
+            body=f"{academy.name} has added you to {what}. Pay online to unlock access.",
+            link="/?all",
+            button="Pay now",
+        )
+        return
+    ends = enrollment.access_expires_at
+    paid_until = until or enrollment.subscription_valid_until
+    until = f"Your access runs until {_day(min(ends, paid_until) if paid_until else ends)}."
+    if taken:
+        total, first = sum(p.amount for p in taken), taken[0]
+        events.access_changed(
+            enrollment,
+            title=f"Payment received: {course.title}",
+            body=f"{academy.name} received {first.currency} {total:.2f} for {what} "
+            f"({first.get_method_display()}, reference {first.reference}). {until}",
+            link="/my-payments",
+            button="My payments",
         )
     else:
-        subject = f"You are enrolled in {course.title}"
-        heading = f"Welcome to {course.title}"
-        body = (
-            f"Hi {name},\n\n{academy.name} has granted you access to {what}. "
-            f"Your access runs until {_day(enrollment.access_expires_at)}."
+        events.access_changed(
+            enrollment,
+            title=f"You are enrolled in {course.title}",
+            body=f"{academy.name} has given you access to {what}. {until}",
         )
-    transaction.on_commit(lambda: run_in_background(send_email, to, subject, heading, body))
 
 
 def _target_subjects(
@@ -213,10 +229,13 @@ def enroll(
             access_expires_at=add_months(now, course.access_months),
             subscription_valid_until=valid_until,
         )
+        payment = None
         if item_status == "paid":
-            _take_payment(enrollment, plan, actor=actor, method=method, reference=reference)
+            payment = _take_payment(
+                enrollment, plan, actor=actor, method=method, reference=reference
+            )
         _log(enrollment, "enrolled", actor=actor, reason=reason, new=plan.name)
-        send_access_email(enrollment, pending=item_status == "pending")
+        tell_access(enrollment, pending=item_status == "pending", payments=[payment])
         return enrollment
 
     if existing is not None:
@@ -243,6 +262,7 @@ def enroll(
             subscription_valid_until=None,
         )
 
+    payments = []
     for sub in chosen:
         sa = SubjectAccess.objects.create(
             academy=academy,
@@ -256,8 +276,15 @@ def enroll(
             granted_at=now if item_status != "pending" else None,
         )
         if item_status == "paid":
-            _take_payment(
-                enrollment, plan, actor=actor, method=method, reference=reference, subject_access=sa
+            payments.append(
+                _take_payment(
+                    enrollment,
+                    plan,
+                    actor=actor,
+                    method=method,
+                    reference=reference,
+                    subject_access=sa,
+                )
             )
 
     sync_enrollment_payment_status(enrollment)
@@ -269,7 +296,13 @@ def enroll(
         reason=reason,
         new=", ".join(titles),
     )
-    send_access_email(enrollment, subject_titles=titles, pending=item_status == "pending")
+    tell_access(
+        enrollment,
+        subject_titles=titles,
+        pending=item_status == "pending",
+        payments=payments,
+        until=valid_until,
+    )
     return enrollment
 
 
@@ -334,18 +367,18 @@ def record_manual_payment(
     if sa is None:
         if e.payment_status != Enrollment.PaymentStatus.PENDING:
             raise BusinessError("This enrolment does not have a pending payment.")
-        _take_payment(e, e.plan, actor=actor, method=method, reference=reference)
+        payment = _take_payment(e, e.plan, actor=actor, method=method, reference=reference)
         e.payment_status = Enrollment.PaymentStatus.PAID
         e.starts_at = now
         e.access_expires_at = add_months(now, e.course.access_months)
         e.subscription_valid_until = add_months(now, e.plan.months) if e.plan.months else None
         e.save()
         _log(e, "payment_recorded", actor=actor, reason=reason, new=reference.strip())
-        send_access_email(e)
+        tell_access(e, payments=[payment])
         return e
     if sa.payment_status != SubjectAccess.PaymentStatus.PENDING:
         raise BusinessError("This subject does not have a pending payment.")
-    _take_payment(
+    payment = _take_payment(
         e,
         sa.plan,
         actor=actor,
@@ -367,7 +400,12 @@ def record_manual_payment(
         reason=reason,
         new=f"{sa.subject.title}: {reference.strip()}",
     )
-    send_access_email(e, subject_titles=[sa.subject.title])
+    tell_access(
+        e,
+        subject_titles=[sa.subject.title],
+        payments=[payment],
+        until=sa.subscription_valid_until,
+    )
     return e
 
 
@@ -397,7 +435,7 @@ def grant_without_payment(
         e.subscription_valid_until = add_months(now, e.plan.months) if e.plan.months else None
         e.save()
         _log(e, "access_granted", actor=actor, reason=reason, new="Without payment")
-        send_access_email(e)
+        tell_access(e)
         return e
     if sa.payment_status != SubjectAccess.PaymentStatus.PENDING:
         raise BusinessError("This subject already has access.")
@@ -414,7 +452,7 @@ def grant_without_payment(
         reason=reason,
         new=f"{sa.subject.title}: Without payment",
     )
-    send_access_email(e, subject_titles=[sa.subject.title])
+    tell_access(e, subject_titles=[sa.subject.title], until=sa.subscription_valid_until)
     return e
 
 
@@ -430,6 +468,11 @@ def extend(enrollment: Enrollment, days: int, *, actor, reason: str) -> Enrollme
     e.status = Status.ACTIVE
     e.save()
     _log(e, "extended", actor=actor, reason=reason, old=_day(old), new=_day(e.access_expires_at))
+    events.access_changed(
+        e,
+        title=f"Access extended: {e.course.title if e.course else e.course_title}",
+        body=f"You can now use this course until {_day(e.access_expires_at)}.",
+    )
     return e
 
 
@@ -515,13 +558,14 @@ def renew(
             sa.granted_by = actor
             sa.granted_at = now
         sa.save()
-        _take_payment(
+        payment = _take_payment(
             e, sa.plan, actor=actor, method=method, reference=reference,
             subject_access=sa, amount=sa.amount,
         )  # fmt: skip
         sync_enrollment_payment_status(e)
         new = sa.subscription_valid_until or e.access_expires_at
         _log(e, "renewed", actor=actor, reason=reason, old=_day(old), new=_day(new))
+        tell_access(e, subject_titles=[sa.subject.title], payments=[payment], until=new)
         return e
 
     if e.status == Status.ACTIVE and not e.plan.months:
@@ -536,9 +580,10 @@ def renew(
     if e.payment_status == Enrollment.PaymentStatus.PENDING:
         e.payment_status = Enrollment.PaymentStatus.PAID
     e.save()
-    _take_payment(e, e.plan, actor=actor, method=method, reference=reference)
+    payment = _take_payment(e, e.plan, actor=actor, method=method, reference=reference)
     new = e.subscription_valid_until or e.access_expires_at
     _log(e, "renewed", actor=actor, reason=reason, old=_day(old), new=_day(new))
+    tell_access(e, payments=[payment])
     return e
 
 

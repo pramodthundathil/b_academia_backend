@@ -7,7 +7,8 @@ ANY_MEMBER = "*"
 
 
 class HasAcademyPermission(BasePermission):
-    """Checks `required` on the view: {action or method: codename}. Anything unlisted is refused."""
+    """Checks `required` on the view: {action or method: codename}, or several codenames
+    of which one is enough. Anything unlisted is refused."""
 
     def has_permission(self, request, view) -> bool:
         membership = getattr(request, "membership", None)
@@ -22,7 +23,10 @@ class HasAcademyPermission(BasePermission):
                 raise PermissionDenied(
                     "Your academy is suspended, so changes are turned off.", "academy_suspended"
                 )
-        return needed == ANY_MEMBER or needed in role_permissions(membership.role)
+        if needed == ANY_MEMBER:
+            return True
+        codes = {needed} if isinstance(needed, str) else set(needed)
+        return not codes.isdisjoint(role_permissions(membership.role))
 
 
 def can(request, codename: str) -> bool:

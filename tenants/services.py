@@ -11,11 +11,16 @@ from django.utils.formats import date_format
 from accounting import services as accounting
 from common import audit
 from common.background import run_in_background
+from common.context import tenant_context
 from common.dates import add_months
 from common.exceptions import BusinessError, LimitExceeded
 from common.tasks import send_email
+from crm.stages import seed_stages
 from home_auth.models import User, UserManager
 from home_auth.services import queue_invite, queue_password_reset
+from hr.setup import set_up as set_up_hr
+from ledger.services import today
+from ledger.setup import set_up as set_up_books
 from rbac.models import Membership
 from rbac.services import seed_default_roles
 from tenants import billing
@@ -111,6 +116,9 @@ def onboard_academy(
     if discount:
         _give_discount(sub, discount)
     roles = seed_default_roles(academy, created_by=actor)
+    seed_stages(academy)
+    set_up_hr(academy)
+    set_up_books(academy, today(academy))
     membership = Membership.objects.create(
         academy=academy, user=user, role=roles["academy_admin"], invited_by=actor
     )
@@ -127,6 +135,10 @@ def onboard_academy(
             "trial_ends_at": sub.trial_ends_at,
         },
     )
+    from hr.people import employ  # it needs this module first
+
+    with tenant_context(academy.pk):
+        employ(membership)
     queue_invite(membership)
     return academy
 

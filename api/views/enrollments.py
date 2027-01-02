@@ -5,6 +5,7 @@ from api.permissions import can
 from api.serializers import (
     EnrollInput,
     EnrollmentLogSerializer,
+    EnrollmentRow,
     EnrollmentSerializer,
     ExtendInput,
     GrantAccessInput,
@@ -14,7 +15,7 @@ from api.serializers import (
     RenewInput,
 )
 from api.views.base import TenantViewSet
-from courses.selectors import is_trainer
+from courses.selectors import is_trainer, with_trainers
 from enrollments import selectors, services
 from enrollments.models import Payment
 
@@ -47,11 +48,15 @@ class EnrollmentViewSet(TenantViewSet):
     }
     sortable = {"added": "created_at", "expires": "access_expires_at"}
 
+    def states(self):
+        return selectors.enrollment_states()
+
     def get_queryset(self):
         return selectors.enrollments_for(self.request.membership)
 
     def list(self, request):
-        return self.paginated(self.filter_queryset(self.get_queryset()), EnrollmentSerializer)
+        rows = self.get_queryset().prefetch_related(with_trainers("course__"))
+        return self.paginated(self.filter_queryset(rows), EnrollmentRow)
 
     def retrieve(self, request, public_id):
         e = self.get_object()
@@ -107,7 +112,7 @@ class EnrollmentViewSet(TenantViewSet):
 class PaymentViewSet(TenantViewSet):
     required = {"list": "payment.view"}
     search = ["enrollment__student__user__full_name", "enrollment__course__title", "reference"]
-    filters = {"method": "method"}
+    filters = {"method": "method", "student": "enrollment__student__public_id"}
     sortable = {"paid": "paid_at", "amount": "amount"}
 
     def get_queryset(self):

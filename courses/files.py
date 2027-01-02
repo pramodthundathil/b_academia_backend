@@ -7,6 +7,8 @@ link that expires (docs/02 section 6).
 import logging
 import os
 import re
+import time
+from io import BytesIO
 from pathlib import Path
 
 import pikepdf
@@ -15,6 +17,7 @@ from django.core import signing
 from django.db import models
 from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.utils.http import content_disposition_header
+from PIL import Image, ImageOps
 
 from common.exceptions import BusinessError
 
@@ -31,8 +34,12 @@ BIG_PDF = 1024 * 1024  # smaller ones open quickly however they are made
 MAX_WORK = 25 * 1024 * 1024  # one file a student hands in
 MAX_WORK_FILES = 10
 MAX_IMAGE = 5 * 1024 * 1024
+MAX_PIXELS = 50_000_000  # a small file can still open into a picture that fills the memory
+COURSE_IMAGE_WIDTH = 960  # sharp on a phone and on a course card
+SIDEWAYS = (5, 6, 7, 8)  # EXIF orientations that swap width and height
 LINK_SALT = "file"
 LINK_MAX_AGE = 4 * 60 * 60
+STEADY = 60 * 60  # a steady link stays the same for this long
 
 VIDEO = {"mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"}
 IMAGE = {
@@ -103,6 +110,32 @@ def read_image(upload) -> tuple[str, bytes]:
     return name, data
 
 
+def course_image(upload) -> tuple[str, bytes]:
+    """A landscape picture, made small enough for lists to load at once."""
+    name, data = read_image(upload)
+    try:
+        with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
+            width, height = image.size
+            if width * height > MAX_PIXELS:
+                raise BusinessError("The picture has too many pixels. Choose a smaller one.")
+            # A phone saves an upright photo on its side, with a note to turn it.
+            if image.getexif().get(0x0112) in SIDEWAYS:
+                width, height = height, width
+            if width <= height:
+                raise BusinessError("Choose a landscape picture: wider than it is tall.")
+            image.thumbnail((COURSE_IMAGE_WIDTH, COURSE_IMAGE_WIDTH))
+            image = ImageOps.exif_transpose(image)
+            if image.has_transparency_data:
+                image = image.convert("RGBA")
+                image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
+            out = BytesIO()
+            image.convert("RGB").save(out, "JPEG", quality=82, optimize=True, progressive=True)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        log.info("Unreadable picture: %s", error)
+        raise BusinessError(f"{name} is damaged and cannot be read.") from error
+    return f"{Path(name).stem}.jpg", out.getvalue()
+
+
 def pdf_pages(path: Path, name: str) -> int:
     """How many pages a PDF has. Refuses one that students could not open."""
     pages = 0
@@ -171,14 +204,15 @@ def write_at(path: Path, offset: int, data: bytes) -> None:
         f.write(data)
 
 
-def attach(model, upload, *, owner: dict):
-    """Save one file handed in by a student, such as `attach(SubmissionFile, f, owner={...})`."""
+def attach(model, upload, *, owner: dict, most: int = MAX_WORK_FILES, **extra):
+    """Save one file that belongs to a record, such as `attach(SubmissionFile, f, owner={...})`.
+    `extra` is saved with it."""
     from tenants.services import check_limit
 
     (parent,) = owner.values()
     name = Path(upload.name).name[-200:]
-    if model.objects.filter(**owner).count() >= MAX_WORK_FILES:
-        raise BusinessError(f"You can add up to {MAX_WORK_FILES} files.")
+    if model.objects.filter(**owner).count() >= most:
+        raise BusinessError(f"You can add up to {most} files.")
     if not is_allowed("reference", name):
         raise BusinessError(f"{name}: this type of file cannot be uploaded here.")
     if not 0 < upload.size <= MAX_WORK:
@@ -187,15 +221,32 @@ def attach(model, upload, *, owner: dict):
     if not looks_right(name, data):
         raise BusinessError(f"{name} is damaged, or is not that type of file.")
     check_limit(parent.academy, "storage", adding=upload.size / GB)
-    item = model.objects.create(academy=parent.academy, file_name=name, size=upload.size, **owner)
+    item = model.objects.create(
+        academy=parent.academy, file_name=name, size=upload.size, **owner, **extra
+    )
     write_at(path_of(item), 0, data)
     return item
 
 
-def link_for(item: models.Model, membership) -> str:
-    """`item` is a material, or a file handed in by a student."""
+def delete_files(items) -> None:
+    """Call once the records are gone for good."""
+    for item in items:
+        path_of(item).unlink(missing_ok=True)
+
+
+class SteadySigner(signing.TimestampSigner):
+    """Signs with the start of the current hour."""
+
+    def timestamp(self) -> str:
+        return signing.b62_encode(int(time.time()) // STEADY * STEADY)
+
+
+def link_for(item: models.Model, membership, *, steady: bool = False) -> str:
+    """`item` is a material, or a file handed in by a student. A steady link does not change each
+    time it is asked for, so a picture in a list is not downloaded again and again."""
     what = [item._meta.label_lower, str(item.public_id), str(membership.public_id)]
-    return f"/api/v1/files/{signing.dumps(what, salt=LINK_SALT)}/"
+    signer = SteadySigner if steady else signing.TimestampSigner
+    return f"/api/v1/files/{signer(salt=LINK_SALT).sign_object(what)}/"
 
 
 def read_link(token: str) -> tuple[str, str, str]:

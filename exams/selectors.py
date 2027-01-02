@@ -1,8 +1,8 @@
-from django.db.models import Count, OuterRef, Prefetch, Q, Subquery, Sum
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Subquery, Sum
 from django.utils import timezone
 
 from courses.models import Lesson
-from courses.selectors import courses_for
+from courses.selectors import courses_for, with_trainers
 from enrollments.models import Enrollment
 from enrollments.selectors import accessible_subject_ids
 from exams.models import (
@@ -30,11 +30,34 @@ def with_subjects() -> Prefetch:
     return Prefetch("lessons", Lesson.objects.select_related("subject"))
 
 
+def exams_in_scope(membership):
+    return Exam.objects.filter(course__in=courses_for(membership))
+
+
+def exam_states() -> dict[str, Q]:
+    tries = Attempt.objects.filter(exam=OuterRef("pk"))
+    return {
+        "published": Q(is_published=True),
+        "draft": Q(is_published=False),
+        "to_mark": Q(Exists(tries.filter(status=S.SUBMITTED))),
+        "requests": Q(Exists(tries.filter(status=S.REQUESTED))),
+    }
+
+
+def with_first_subject(exams):
+    """An exam can cover several subjects. In a list by subject it stands under the first."""
+    subjects = Lesson.objects.filter(exams=OuterRef("pk")).order_by("subject__order", "subject_id")
+    return exams.annotate(
+        first_subject_order=Subquery(subjects.values("subject__order")[:1]),
+        first_subject=Subquery(subjects.values("subject_id")[:1]),
+    )
+
+
 def exams_for(membership):
     """Exams of the courses this person may see, with what is waiting for them."""
     status = "attempts__status"
     return (
-        with_size(Exam.objects.filter(course__in=courses_for(membership)))
+        with_size(exams_in_scope(membership))
         .select_related("course")
         .prefetch_related(with_subjects())
         .annotate(
@@ -47,8 +70,10 @@ def exams_for(membership):
 
 
 def attempts_for(membership):
-    return Attempt.objects.filter(exam__course__in=courses_for(membership)).select_related(
-        "exam__course", "enrollment__student__user"
+    return (
+        Attempt.objects.filter(exam__course__in=courses_for(membership))
+        .select_related("exam__course", "enrollment__student__user")
+        .prefetch_related(with_trainers("exam__course__"))
     )
 
 
@@ -74,9 +99,11 @@ def student_activities(exam: Exam, enrollment: Enrollment):
 # --- for one student -----------------------------------------------------------------
 def my_exams(enrollment: Enrollment):
     mine = Attempt.objects.filter(enrollment=enrollment).order_by("-created_at", "-id")
-    my_activities = ExamActivity.objects.filter(enrollment=enrollment).select_related(
-        "actor", "attempt"
-    ).order_by("-created_at", "-id")
+    my_activities = (
+        ExamActivity.objects.filter(enrollment=enrollment)
+        .select_related("actor", "attempt")
+        .order_by("-created_at", "-id")
+    )
     qs = with_size(Exam.objects.filter(course_id=enrollment.course_id, is_published=True))
     allowed = accessible_subject_ids(enrollment)
     if allowed is not None:

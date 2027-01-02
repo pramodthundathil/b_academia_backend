@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import exceptions
 from rest_framework.decorators import action
@@ -7,7 +8,7 @@ from rest_framework.views import APIView
 
 from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
-from api.views.base import TenantViewSet
+from api.views.base import SummaryMixin, TenantViewSet
 from api.views.courses import check_teaches
 from api.views.learn import check_subject_access, open_course
 from api.work_serializers import (
@@ -23,28 +24,38 @@ from api.work_serializers import (
 )
 from assignments import selectors, services
 from assignments.models import Assignment
+from common import audit
 from common.exceptions import BusinessError
 from progress.selectors import has_progress
 
 
-class AssignmentViewSet(TenantViewSet):
+class AssignmentViewSet(SummaryMixin, TenantViewSet):
     required = {
         "list": "assignment.view",
+        "summary": "assignment.view",
         "retrieve": "assignment.view",
         "create": "assignment.create",
         "partial_update": "assignment.update",
         "destroy": "assignment.update",
     }
-    search = ["title"]
+    search = ["title", "subject__title", "subject__course__title"]
     filters = {
+        "trainer": "subject__course__coursetrainer__trainer__public_id",
         "course": "subject__course__public_id",
         "subject": "subject__public_id",
         "lesson": "lesson__public_id",
     }
     sortable = {"title": "title", "due": "due_at"}
+    by_subject = ["subject__course__title", "subject__course_id", "subject__order", "subject_id"]
+
+    def states(self):
+        return selectors.assignment_states()
 
     def get_queryset(self):
         return selectors.assignments_for(self.request.membership)
+
+    def rows_to_count(self):
+        return selectors.assignments_in_scope(self.request.membership)
 
     def list(self, request):
         return self.paginated(self.filter_queryset(self.get_queryset()), AssignmentSerializer)
@@ -62,14 +73,20 @@ class AssignmentViewSet(TenantViewSet):
     def partial_update(self, request, public_id):
         s = AssignmentSerializer(self.get_object(), data=request.data, partial=True)
         s.is_valid(raise_exception=True)
-        s.save()
+        item, actor = s.instance, {"actor": request.user, "academy": request.academy}
+        before = audit.snapshot(item, list(s.validated_data))
+        with transaction.atomic():
+            s.save()
+            audit.record_update("assignment.updated", item, before, **actor)
         return Response(s.data)
 
     def destroy(self, request, public_id):
         item = self.get_object()
         if has_progress(item):
             raise BusinessError("Students have already worked on this. Hide it instead.")
-        item.delete()
+        with transaction.atomic():
+            audit.record("assignment.deleted", item, actor=request.user, academy=request.academy)
+            item.delete()
         return Response(status=204)
 
 
@@ -85,6 +102,7 @@ class SubmissionViewSet(TenantViewSet):
         "course": "assignment__subject__course__public_id",
         "assignment": "assignment__public_id",
         "enrollment": "enrollment__public_id",
+        "student": "enrollment__student__public_id",
         "status": "status",
     }
     sortable = {"handed_in": "submitted_at"}

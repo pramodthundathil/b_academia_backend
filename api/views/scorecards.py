@@ -10,11 +10,13 @@ from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
 from api.serializers import IdMixin, ReasonInput
 from api.views.base import TenantViewSet
+from api.views.certificates import KindInput, kind_in
 from api.views.exams import marks_of
 from api.work_serializers import AssignmentMarksRow
 from assignments.selectors import my_assignments
 from certificates import selectors, services
-from certificates.models import Certificate
+from certificates.models import Certificate, PaperKind, PaperRequest
+from courses.selectors import trainer_names
 from enrollments.models import Enrollment
 from progress.selectors import percent, required_counts
 
@@ -49,8 +51,51 @@ class CertificateSerializer(IdMixin, serializers.ModelSerializer):
 
     class Meta:
         model = Certificate
-        fields = ["id", "number", "student_name", "course_title", "issued_at", "academy"]
+        fields = [
+            "id", "kind", "number", "student_name", "course_title", "issued_at", "academy", "marks",
+        ]  # fmt: skip
         read_only_fields = fields
+
+
+class PaperRequestRow(IdMixin, serializers.ModelSerializer):
+    enrollment_id = serializers.UUIDField(source="enrollment.public_id")
+    student = serializers.CharField(source="enrollment.student.user.full_name")
+    course = serializers.SerializerMethodField()
+    trainer_names = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PaperRequest
+        fields = [
+            "id", "enrollment_id", "student", "course", "trainer_names", "kind", "status", "note",
+            "reply", "created_at", "decided_at",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+    def get_course(self, obj) -> str:
+        e = obj.enrollment
+        return e.course.title if e.course else e.course_title
+
+    def get_trainer_names(self, obj) -> list[str]:
+        return trainer_names(obj.enrollment.course)
+
+
+class AskInput(KindInput):
+    kind = serializers.ChoiceField(PaperKind.choices)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class AnswerInput(serializers.Serializer):
+    approve = serializers.BooleanField()
+    reply = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+    def validate(self, data):
+        if not data["approve"] and not data["reply"]:
+            raise serializers.ValidationError({"reply": ["Say why."]})
+        return data
+
+
+class RevokeInput(KindInput, ReasonInput):
+    pass
 
 
 def _rows(enrollments) -> list[dict]:
@@ -73,8 +118,26 @@ def _rows(enrollments) -> list[dict]:
     return rows
 
 
+def _paper_state(paper: dict) -> dict:
+    """What the student holds of one kind, and what they are waiting for."""
+    held, asked = paper["held"], paper["request"]
+    return {
+        "held": {"number": held.number, "issued_at": held.issued_at} if held else None,
+        "request": {
+            "id": asked.public_id,
+            "status": asked.status,
+            "note": asked.note,
+            "reply": asked.reply,
+            "created_at": asked.created_at,
+        }
+        if asked
+        else None,
+    }
+
+
 def _card(enrollment) -> Response:
-    held = selectors.certificate_of(enrollment)
+    papers = {k: _paper_state(v) for k, v in selectors.papers_of(enrollment).items()}
+    held = papers[PaperKind.CERTIFICATE]["held"]
     marks = (
         enrollment.scorecard_snapshot
         if enrollment.course is None and enrollment.scorecard_snapshot
@@ -89,7 +152,8 @@ def _card(enrollment) -> Response:
             "certificate_enabled": enrollment.course.certificate_enabled
             if enrollment.course
             else bool(held),
-            "certificate": {"number": held.number, "issued_at": held.issued_at} if held else None,
+            "certificate": held,
+            "papers": papers,
         }
     )
 
@@ -101,12 +165,13 @@ def _assignments(view, enrollment) -> Response:
     return pages.get_paginated_response(AssignmentMarksRow(page, many=True).data)
 
 
-def _certificate(enrollment, membership) -> Response:
-    """Everything printed on the certificate. Only there once the academy has issued it."""
-    held = selectors.certificate_of(enrollment)
+def _certificate(enrollment, request) -> Response:
+    """Everything printed on the certificate, or with ?kind=scorecard on the score card. Only
+    there once the academy has issued it."""
+    held = selectors.certificate_of(enrollment, kind_in(request.query_params))
     if held is None:
         raise exceptions.NotFound
-    look = selectors.printed(held.design, held.academy, membership)
+    look = selectors.printed(held.design, held.academy, request.membership, held.kind)
     return Response({**CertificateSerializer(held).data, **look})
 
 
@@ -120,7 +185,11 @@ class ScoreCardViewSet(TenantViewSet):
         "revoke": "certificate.revoke",
     }
     search = ["student__user__full_name", "student__user__email", "course__title"]
-    filters = {"course": "course__public_id", "status": "status"}
+    filters = {
+        "course": "course__public_id",
+        "student": "student__public_id",
+        "status": "status",
+    }
     sortable = {"student": "student__user__full_name", "added": "created_at"}
 
     def get_queryset(self):
@@ -142,16 +211,36 @@ class ScoreCardViewSet(TenantViewSet):
 
     @action(detail=True, methods=["get"])
     def certificate(self, request, public_id):
-        return _certificate(self.get_object(), request.membership)
+        return _certificate(self.get_object(), request)
 
     @action(detail=True, methods=["post"])
     def issue(self, request, public_id):
-        services.issue(self.get_object(), actor=request.user)
+        services.issue(self.get_object(), actor=request.user, kind=kind_in(request.data))
         return Response(status=204)
 
     @action(detail=True, methods=["post"])
     def revoke(self, request, public_id):
-        services.revoke(self.get_object(), actor=request.user, **self.valid(ReasonInput))
+        services.revoke(self.get_object(), actor=request.user, **self.valid(RevokeInput))
+        return Response(status=204)
+
+
+class PaperRequestViewSet(TenantViewSet):
+    """Certificates and score cards students asked for."""
+
+    required = {"list": "certificate.issue", "decide": "certificate.issue"}
+    search = ["enrollment__student__user__full_name", "enrollment__course__title"]
+    filters = {"course": "enrollment__course__public_id", "status": "status", "kind": "kind"}
+    sortable = {"added": "created_at"}
+
+    def get_queryset(self):
+        return selectors.paper_requests_for(self.request.membership)
+
+    def list(self, request):
+        return self.paginated(self.filter_queryset(self.get_queryset()), PaperRequestRow)
+
+    @action(detail=True, methods=["post"])
+    def decide(self, request, public_id):
+        services.decide_request(self.get_object(), actor=request.user, **self.valid(AnswerInput))
         return Response(status=204)
 
 
@@ -176,4 +265,17 @@ class MyCertificateView(APIView):
 
     def get(self, request, enrollment_id):
         mine = selectors.my_score_cards(request.membership)
-        return _certificate(get_object_or_404(mine, public_id=enrollment_id), request.membership)
+        return _certificate(get_object_or_404(mine, public_id=enrollment_id), request)
+
+
+class MyPaperRequestView(APIView):
+    required = {"post": ANY_MEMBER}
+
+    def post(self, request, enrollment_id):
+        mine = get_object_or_404(
+            selectors.my_score_cards(request.membership), public_id=enrollment_id
+        )
+        s = AskInput(data=request.data)
+        s.is_valid(raise_exception=True)
+        services.request_paper(mine, **s.validated_data)
+        return Response(status=204)

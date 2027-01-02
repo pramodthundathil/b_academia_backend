@@ -10,6 +10,7 @@ from common.richtext import has_text
 from courses import files
 from courses.models import Subject
 from courses.services import MAX_ITEMS
+from notifications import events
 
 
 @transaction.atomic
@@ -17,9 +18,12 @@ def create_assignment(subject: Subject, *, actor, **data) -> Assignment:
     Subject.objects.select_for_update().get(pk=subject.pk)
     if Assignment.objects.filter(subject=subject).count() >= MAX_ITEMS:
         raise BusinessError(f"You can add up to {MAX_ITEMS} assignments to a subject.")
-    return Assignment.objects.create(
+    made = Assignment.objects.create(
         academy_id=subject.academy_id, subject=subject, created_by=actor, **data
     )
+    after = {"subject": subject.title, **audit.snapshot(made, ["max_marks", "due_at"])}
+    audit.record("assignment.created", made, actor=actor, academy=made.academy, after=after)
+    return made
 
 
 def is_closed(assignment: Assignment) -> bool:
@@ -64,6 +68,8 @@ def save_work(assignment: Assignment, enrollment, *, text: str, hand_in: bool) -
         mine.status = Submission.Status.SUBMITTED
         mine.submitted_at = now
     mine.save()
+    if hand_in:
+        events.assignment_handed_in(mine, again=sent_back)
     return mine
 
 
@@ -93,11 +99,14 @@ def grade(submission: Submission, *, actor, marks: Decimal, feedback: str) -> Su
     if not 0 <= marks <= s.assignment.max_marks:
         raise BusinessError(f"Give between 0 and {s.assignment.max_marks} marks.")
     before = audit.snapshot(s, ["marks", "status"])
+    old = (s.status, s.marks, s.feedback)
     s.marks, s.feedback, s.status = marks, feedback, Submission.Status.GRADED
     s.graded_by, s.graded_at = actor, timezone.now()
     s.save()
     after = audit.snapshot(s, ["marks", "status"])
     audit.record("submission.graded", s, actor=actor, academy=s.academy, before=before, after=after)
+    if old != (s.status, s.marks, s.feedback):  # not for pressing Save twice
+        events.assignment_marked(s, again=old[0] == Submission.Status.GRADED)
     return s
 
 
@@ -110,4 +119,5 @@ def send_back(submission: Submission, *, actor, feedback: str) -> Submission:
     s.graded_by, s.graded_at = actor, timezone.now()
     s.save()
     audit.record("submission.returned", s, actor=actor, academy=s.academy, reason=feedback)
+    events.assignment_sent_back(s)
     return s

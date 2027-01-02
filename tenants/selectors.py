@@ -7,9 +7,12 @@ from django.utils import timezone
 
 from assignments.models import SubmissionFile
 from certificates.models import CertificateImage
-from courses.models import Material, MaterialCover
+from courses.models import CourseImage, Material, MaterialCover
 from exams.models import AnswerFile
+from hr.models import EmployeeDocument, ExpenseReceipt
+from ledger.models import BillFile, VoucherFile
 from rbac.models import Membership
+from talent.models import NoticeFile, Resume
 from tenants.models import (
     Academy,
     AcademySubscription,
@@ -36,7 +39,20 @@ def current_usage(academy: Academy) -> dict[str, float]:
     # Counted from the files themselves, so it is never out of date.
     stored = sum(
         model.objects.all_tenants().filter(academy=academy).aggregate(v=Sum("size"))["v"] or 0
-        for model in (Material, MaterialCover, SubmissionFile, AnswerFile, CertificateImage)
+        for model in (
+            Material,
+            MaterialCover,
+            CourseImage,
+            SubmissionFile,
+            AnswerFile,
+            CertificateImage,
+            EmployeeDocument,
+            ExpenseReceipt,
+            Resume,
+            NoticeFile,
+            VoucherFile,
+            BillFile,
+        )
     )
     counter = (
         UsageCounter.objects.all_tenants()

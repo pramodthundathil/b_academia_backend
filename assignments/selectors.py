@@ -1,17 +1,33 @@
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q
+from django.utils import timezone
 
 from assignments.models import Assignment, Submission
 from assignments.services import is_closed
-from courses.selectors import courses_for
+from courses.selectors import courses_for, with_trainers
 from enrollments.selectors import accessible_subject_ids
 
 S = Submission.Status
 
 
+def assignments_in_scope(membership):
+    return Assignment.objects.filter(subject__course__in=courses_for(membership))
+
+
+def assignment_states() -> dict[str, Q]:
+    late = Q(due_at__lt=timezone.now())
+    waiting = Submission.objects.filter(assignment=OuterRef("pk"), status=S.SUBMITTED)
+    return {
+        "open": Q(is_published=True) & ~(Q(due_at__isnull=False) & late),
+        "past_due": Q(is_published=True) & late,
+        "to_mark": Q(Exists(waiting)),
+        "hidden": Q(is_published=False),
+    }
+
+
 def assignments_for(membership):
     """Assignments of the courses this person may see, with how many are waiting to be marked."""
     return (
-        Assignment.objects.filter(subject__course__in=courses_for(membership))
+        assignments_in_scope(membership)
         .select_related("subject__course", "lesson")
         .annotate(
             handed_in=Count("submissions", filter=Q(submissions__status__in=Submission.HANDED_IN)),
@@ -27,6 +43,7 @@ def submissions_for(membership):
         Submission.objects.filter(assignment__subject__course__in=courses_for(membership))
         .exclude(status=S.DRAFT)
         .select_related("assignment__subject__course", "enrollment__student__user", "graded_by")
+        .prefetch_related(with_trainers("assignment__subject__course__"))
     )
 
 

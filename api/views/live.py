@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -26,9 +27,10 @@ from api.live_serializers import (
 from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER, can
 from api.serializers import MaterialSerializer
-from api.views.base import TenantViewSet
+from api.views.base import SummaryMixin, TenantViewSet
 from api.views.courses import check_teaches
 from api.views.learn import open_course
+from common import audit
 from common.exceptions import BusinessError
 from courses import files
 from courses.selectors import courses_for
@@ -44,8 +46,9 @@ from liveclass.models import ClassRecording
 from progress.selectors import course_tree, lessons_by_id
 
 
-class LiveClassViewSet(TenantViewSet):
+class LiveClassViewSet(SummaryMixin, TenantViewSet):
     required = {
+        "summary": "live.view",
         "list": "live.view",
         "retrieve": "live.view",
         "create": "live.schedule",
@@ -71,14 +74,23 @@ class LiveClassViewSet(TenantViewSet):
     search = ["title", "lesson__title", "topic__title", "course__title"]
     filters = {
         "course": "course__public_id",
+        "subject": "lesson__subject__public_id",
         "lesson": "lesson__public_id",
         "topic": "topic__public_id",
+        "host": "host__memberships__public_id",
         "status": "status",
     }
     sortable = {"scheduled": "scheduled_at", "title": "title", "added": "created_at"}
+    by_subject = ["course__title", "course_id", "lesson__subject__order", "lesson__subject_id"]
+
+    def states(self):
+        return selectors.live_class_states()
 
     def get_queryset(self):
         return selectors.live_classes_for(self.request.membership)
+
+    def rows_to_count(self):
+        return selectors.live_classes_in_scope(self.request.membership)
 
     def filter_queryset(self, queryset):
         queryset = super().filter_queryset(queryset)
@@ -131,7 +143,9 @@ class LiveClassViewSet(TenantViewSet):
             or lc.participants.exists()
         ):
             raise BusinessError("This live class has activity or a recording. Cancel it instead.")
-        lc.delete()
+        with transaction.atomic():
+            audit.record("live_class.deleted", lc, actor=request.user, academy=request.academy)
+            lc.delete()
         return Response(status=204)
 
     @action(detail=True, methods=["post"])

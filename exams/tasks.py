@@ -122,25 +122,25 @@ def send_reschedule_decision_email(attempt_id: int) -> None:
     if a.status == Attempt.Status.APPROVED:
         opens = _when(a.opens_at, a.academy)
         closes = _when(a.closes_at, a.academy)
-        subject = f"Reschedule approved: {a.exam.title}"
-        heading = "Your exam reschedule was approved"
+        subject = f"Exam time approved: {a.exam.title}"
+        heading = "Your exam time was approved"
         reply_line = f"\n\nNote from your trainer: {a.reply}" if a.reply else ""
         body = (
             f"Hi {user.get_short_name()},\n\n"
-            f'Your reschedule request for "{a.exam.title}" in {a.exam.course.title} '
+            f'Your exam time for "{a.exam.title}" in {a.exam.course.title} '
             f"has been approved.\n\n"
             f"New time: {opens}. Start within 30 minutes (before {closes}).{reply_line}"
         )
         send_email.delay(user.email, subject, heading, body, "Open exam", _exam_url(a))
     elif a.status == Attempt.Status.DECLINED:
-        subject = f"Reschedule declined: {a.exam.title}"
-        heading = "Your exam reschedule was declined"
+        subject = f"Exam time declined: {a.exam.title}"
+        heading = "Your exam time was declined"
         reply_line = f"\n\nReason: {a.reply}" if a.reply else ""
         body = (
             f"Hi {user.get_short_name()},\n\n"
-            f'Your reschedule request for "{a.exam.title}" in {a.exam.course.title} '
+            f'Your exam time for "{a.exam.title}" in {a.exam.course.title} '
             f"was declined.{reply_line}\n\n"
-            "You can submit another reschedule request with a new time."
+            "You can ask for another time on the exam page."
         )
         send_email.delay(user.email, subject, heading, body, "Request another time", _exam_url(a))
 

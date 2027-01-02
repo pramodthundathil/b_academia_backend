@@ -62,3 +62,33 @@ def calculate(price: Decimal, rate: Decimal, *, inclusive: bool, same_state: boo
         return Gst(taxable, half, half, zero)
     tax = money(exact)
     return Gst(price - tax if inclusive else price, zero, zero, tax)
+
+
+def set_off(owed: dict[str, Decimal], credit: dict[str, Decimal]) -> tuple[dict, dict]:
+    """Pay output tax with credit, in the order of section 49(5) and rule 88A. Returns what each
+    credit paid, such as `{("igst", "cgst"): 10}`, and what is left to pay in cash.
+
+    IGST credit goes first: to IGST, then to CGST and SGST where their own credit falls short, and
+    whatever is still left of it to either. Then CGST credit pays CGST, then IGST; and SGST credit
+    pays SGST, then IGST. CGST and SGST never pay each other.
+    """
+    left, have = dict(owed), dict(credit)
+    used: dict[tuple[str, str], Decimal] = {}
+
+    def use(source: str, target: str, most: Decimal | None = None) -> None:
+        amount = min(have[source], left[target], *([] if most is None else [most]))
+        if amount > 0:
+            have[source] -= amount
+            left[target] -= amount
+            used[source, target] = used.get((source, target), Decimal(0)) + amount
+
+    use("igst", "igst")
+    for head in ("cgst", "sgst"):
+        use("igst", head, max(left[head] - have[head], Decimal(0)))
+    for head in ("cgst", "sgst"):
+        use("igst", head)
+    for head in ("cgst", "sgst"):
+        use(head, head)
+    for head in ("cgst", "sgst"):  # CGST credit first, as the law says
+        use(head, "igst")
+    return used, left

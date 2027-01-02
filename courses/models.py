@@ -55,6 +55,14 @@ class Course(TenantOwnedModel):
         return self.title
 
 
+class CourseImage(StoredFile):
+    """The picture shown wherever the course is listed. Without one, the apps draw a cover."""
+
+    FOLDER = "course-images"
+
+    course = models.OneToOneField(Course, on_delete=models.CASCADE, related_name="image")
+
+
 class CourseTrainer(TenantOwnedModel):
     course = models.ForeignKey(Course, on_delete=models.CASCADE)
     trainer = models.ForeignKey("rbac.Membership", on_delete=models.CASCADE)

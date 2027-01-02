@@ -1,4 +1,4 @@
-"""The academy designs its own certificate."""
+"""The academy designs its own certificate and score card."""
 
 from math import isfinite
 
@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from api.serializers import IdMixin
 from api.views.base import TenantViewSet
 from certificates import layouts, selectors, services
-from certificates.models import CertificateImage
+from certificates.models import CertificateImage, PaperKind
 from courses.files import link_for
 from tenants.models import hex_colour
 
@@ -40,7 +40,7 @@ class Colour(serializers.CharField):
 
 
 class ItemInput(serializers.Serializer):
-    type = serializers.ChoiceField(["text", "image", "shape"])
+    type = serializers.ChoiceField(["text", "image", "shape", "table"])
     x = Number(min_value=-300, max_value=300)
     y = Number(min_value=-300, max_value=300)
     w = Number(min_value=0.2, max_value=400)
@@ -69,7 +69,22 @@ class ShapeInput(ItemInput):
     color = Colour()
 
 
-ITEMS = {"text": TextInput, "image": ImageInput, "shape": ShapeInput}
+class TableInput(ItemInput):
+    """The marks on a score card."""
+
+    size = Number(min_value=6, max_value=30)
+    font = serializers.ChoiceField(FONTS)
+    color = Colour()
+    head_color = Colour()
+    columns = serializers.ListField(
+        child=serializers.ChoiceField(layouts.TABLE_COLUMNS), max_length=len(layouts.TABLE_COLUMNS)
+    )
+
+    def validate_columns(self, value) -> list[str]:
+        return [c for c in layouts.TABLE_COLUMNS if c in value]
+
+
+ITEMS = {"text": TextInput, "image": ImageInput, "shape": ShapeInput, "table": TableInput}
 
 
 class AnyItem(serializers.Field):
@@ -89,19 +104,34 @@ class LayoutInput(serializers.Serializer):
     items = serializers.ListField(child=AnyItem(), max_length=MAX_ITEMS)
 
 
+class KindInput(serializers.Serializer):
+    kind = serializers.ChoiceField(PaperKind.choices, default=PaperKind.CERTIFICATE)
+
+
+def kind_in(params) -> str:
+    """?kind=, or `kind` in what was sent. A certificate when left out."""
+    s = KindInput(data=params)
+    s.is_valid(raise_exception=True)
+    return s.validated_data["kind"]
+
+
 class DesignView(APIView):
     required = {"get": MANAGE, "put": MANAGE}
 
     def get(self, request):
-        design = selectors.current_design()
-        look = selectors.printed(design, request.academy, request.membership)
+        kind = kind_in(request.query_params)
+        design = selectors.current_design(kind)
+        look = selectors.printed(design, request.academy, request.membership, kind)
         color = request.academy.branding.primary_color
-        return Response({**look, "starters": layouts.starters(color)})
+        return Response({**look, "starters": layouts.starters(color, kind)})
 
     def put(self, request):
+        kind = kind_in(request.query_params)
         s = LayoutInput(data=request.data)
         s.is_valid(raise_exception=True)
-        services.save_design(request.academy, actor=request.user, layout=dict(s.validated_data))
+        services.save_design(
+            request.academy, actor=request.user, layout=dict(s.validated_data), kind=kind
+        )
         return Response(status=204)
 
 

@@ -27,6 +27,12 @@ class Notification(TenantOwnedModel):
 
     class Kind(models.TextChoices):
         LIVE_CLASS = "live_class", "Live class"
+        ASSIGNMENT = "assignment", "Assignment"
+        EXAM = "exam", "Exam"
+        PAYMENT = "payment", "Fees and access"
+        CERTIFICATE = "certificate", "Certificate"
+        LEAD = "lead", "Lead"
+        HR = "hr", "HR"
         GENERAL = "general", "General"
 
     recipient = models.ForeignKey(
@@ -45,6 +51,7 @@ class Notification(TenantOwnedModel):
         related_name="notifications",
     )
     read_at = models.DateTimeField(null=True, blank=True)
+    emailed_at = models.DateTimeField(null=True, blank=True)  # so a retried task sends it once
 
     class Meta:
         ordering = ["-created_at", "-id"]

@@ -182,6 +182,26 @@ class CourseAttendanceSerializer(_StudentRow):
         return max(0, self.context["held"][obj.pk] - obj.present - obj.left_early)
 
 
+class StudentClassSerializer(IdMixin, serializers.ModelSerializer):
+    """One class that has ended, and whether one student was there."""
+
+    course = serializers.CharField(source="course.title")
+    course_id = serializers.UUIDField(source="course.public_id")
+    subject = serializers.CharField(source="lesson.subject.title")
+    status = serializers.CharField(source="result")
+    joined_at = serializers.DateTimeField()
+    left_at = serializers.DateTimeField()
+    duration_seconds = serializers.IntegerField(source="seconds")
+
+    class Meta:
+        model = LiveClass
+        fields = [
+            "id", "title", "course", "course_id", "subject", "scheduled_at", "status",
+            "joined_at", "left_at", "duration_seconds",
+        ]  # fmt: skip
+        read_only_fields = fields
+
+
 class ChatSerializer(IdMixin, serializers.ModelSerializer):
     """The same shape as a message in the room."""
 

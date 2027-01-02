@@ -10,7 +10,7 @@ from rest_framework.views import APIView
 from api.pagination import DefaultPagination
 from api.permissions import ANY_MEMBER
 from api.views.assignments import uploaded
-from api.views.base import TenantViewSet
+from api.views.base import SummaryMixin, TenantViewSet
 from api.views.courses import check_teaches
 from api.views.learn import check_subject_access, open_course
 from api.work_serializers import (
@@ -41,9 +41,10 @@ from exams.models import Attempt, Exam, Question
 from progress.selectors import has_progress
 
 
-class ExamViewSet(TenantViewSet):
+class ExamViewSet(SummaryMixin, TenantViewSet):
     required = {
         "list": "exam.view",
+        "summary": "exam.view",
         "retrieve": "exam.view",
         "create": "exam.create",
         "partial_update": "exam.update",
@@ -52,12 +53,26 @@ class ExamViewSet(TenantViewSet):
         "unpublish": "exam.publish",
         "activities": "exam.view",
     }
-    search = ["title"]
-    filters = {"course": "course__public_id"}
+    search = ["title", "course__title"]
+    filters = {
+        "course": "course__public_id",
+        "trainer": "course__coursetrainer__trainer__public_id",
+    }
     sortable = {"title": "title", "added": "created_at"}
+    by_subject = ["course__title", "course_id", "first_subject_order", "first_subject"]
+
+    def states(self):
+        return selectors.exam_states()
 
     def get_queryset(self):
-        found = selectors.exams_for(self.request.membership)
+        return self._about(selectors.exams_for(self.request.membership))
+
+    def rows_to_count(self):
+        return self._about(selectors.exams_in_scope(self.request.membership))
+
+    def _about(self, found):
+        if self.request.query_params.get("group") == "subject":
+            found = selectors.with_first_subject(found)
         if lesson := self.request.query_params.get("lesson"):
             found = found.filter(pk__in=Exam.objects.filter(lessons__public_id=lesson).values("pk"))
         if subject := self.request.query_params.get("subject"):
@@ -179,9 +194,10 @@ class AttemptViewSet(TenantViewSet):
         "course": "exam__course__public_id",
         "exam": "exam__public_id",
         "enrollment": "enrollment__public_id",
+        "student": "enrollment__student__public_id",
         "status": "status",
     }
-    sortable = {"added": "created_at"}
+    sortable = {"added": "created_at", "wanted": "wanted_at", "handed_in": "submitted_at"}
 
     def get_queryset(self):
         return selectors.attempts_for(self.request.membership)
@@ -225,9 +241,7 @@ class AttemptViewSet(TenantViewSet):
     @action(detail=True, methods=["get"])
     def activities(self, request, public_id):
         a = self.get_object()
-        rows = selectors.activities_for(
-            request.membership, exam=a.exam, enrollment=a.enrollment
-        )
+        rows = selectors.activities_for(request.membership, exam=a.exam, enrollment=a.enrollment)
         return self.paginated(rows, ExamActivityRowSerializer)
 
 

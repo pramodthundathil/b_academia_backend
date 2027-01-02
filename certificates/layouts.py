@@ -1,9 +1,11 @@
-"""Ready-made certificate layouts.
+"""Ready-made layouts for certificates and score cards.
 
 Places and sizes are in millimetres from the top left of an A4 page; letter sizes are in points.
-The app fills in {student}, {course}, {date}, {number} and {academy}.
+The app fills in {student}, {course}, {date}, {number} and {academy}. A score card also has
+{marks}, {out_of}, {percentage}, {grade} and {progress}, and a table of marks.
 """
 
+TABLE_COLUMNS = ["subject", "marks", "out_of", "percent", "grade", "result"]
 PAGES = {"landscape": (297, 210), "portrait": (210, 297)}
 INK, GREY = "#17142b", "#5e5a72"
 
@@ -98,7 +100,77 @@ def _portrait(color: str) -> dict:
     }
 
 
-def starters(color: str) -> list[dict]:
+def _table(x, y, w, h, color, *, size=11, font="inter"):
+    return {
+        "type": "table", "x": x, "y": y, "w": w, "h": h, "size": size, "font": font,
+        "color": INK, "head_color": color, "columns": list(TABLE_COLUMNS),
+    }  # fmt: skip
+
+
+def scorecard(color: str) -> dict:
+    """Used until an academy makes its own design."""
+
+    def pair(label, value, x, y, w):
+        return [
+            _text(label, x, y, w, 5, 10, align="left", color=GREY),
+            _text(value, x, y + 5, w, 8, 14, align="left", bold=True),
+        ]
+
+    return {
+        "page": "portrait",
+        "background": "#ffffff",
+        "border": "single",
+        "border_color": color,
+        "items": [
+            _text("{academy}", 20, 18, 170, 11, 20, font="poppins"),
+            _text("Score card", 20, 30, 170, 13, 26, font="poppins", color=color),
+            *pair("Student", "{student}", 20, 50, 82),
+            *pair("Course", "{course}", 108, 50, 82),
+            *pair("Date of issue", "{date}", 20, 66, 82),
+            *pair("Number", "{number}", 108, 66, 82),
+            _table(20, 84, 170, 142, color),
+            _line(20, 232, 170, 0.4),
+            *pair("Total marks", "{marks} of {out_of}", 20, 236, 54),
+            *pair("Percentage", "{percentage}", 78, 236, 54),
+            *pair("Grade", "{grade}", 136, 236, 54),
+            _text("Issued by {academy}", 20, 266, 170, 7, 11, color=GREY),
+        ],
+    }
+
+
+def _scorecard_wide(color: str) -> dict:
+    return {
+        "page": "landscape",
+        "background": "#ffffff",
+        "border": "none",
+        "border_color": color,
+        "items": [
+            _line(0, 0, 297, 6, color),
+            _text("{academy}", 18, 14, 170, 11, 20, font="poppins", align="left"),
+            _text("Score card", 18, 26, 170, 12, 22, font="poppins", align="left", color=color),
+            _text("{number}\n{date}", 199, 15, 80, 14, 11, align="right", color=GREY),
+            _text("{student}", 18, 43, 130, 9, 16, bold=True, align="left"),
+            _text("{course}", 149, 43, 130, 9, 16, align="right"),
+            _table(18, 56, 261, 116, color),
+            _line(18, 177, 261, 0.4),
+            _text(
+                "Total {marks} of {out_of}   |   {percentage}   |   Grade {grade}",
+                18, 181, 261, 9, 16, bold=True,
+            ),
+        ],
+    }  # fmt: skip
+
+
+def default(kind: str, color: str) -> dict:
+    return scorecard(color) if kind == "scorecard" else standard(color)
+
+
+def starters(color: str, kind: str = "certificate") -> list[dict]:
+    if kind == "scorecard":
+        return [
+            {"name": "Classic", "layout": scorecard(color)},
+            {"name": "Wide", "layout": _scorecard_wide(color)},
+        ]
     return [
         {"name": "Classic", "layout": standard(color)},
         {"name": "Modern", "layout": _modern(color)},
